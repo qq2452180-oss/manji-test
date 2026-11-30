@@ -43,7 +43,7 @@ class MemoryCatalogRepository:
         self.chapters = {}
         self.completed = set()
 
-    def member_catalog(self, user_id, decade=None, occupation=None):
+    def member_catalog(self, user_id, decade=None, occupation=None, gender=None):
         with self.lock:
             if decade is not None:
                 current = self.selections.get(user_id)

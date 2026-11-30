@@ -29,6 +29,7 @@ def get_catalog(request: Request, response: Response):
 class DecadeSelection(BaseModel):
     birth_decade: Literal[50, 60, 70]
     occupation: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)] | None = None
+    gender: Literal["male", "female"] | None = None
 
 
 @router.get("/api/catalog/mine")
@@ -38,4 +39,6 @@ def member_catalog(request: Request, user_id: int = Depends(get_current_user_id)
 
 @router.put("/api/catalog/mine")
 def select_decade(selection: DecadeSelection, request: Request, user_id: int = Depends(get_current_user_id)):
-    return request.app.state.catalog.select_catalog(user_id, selection.birth_decade, selection.occupation)
+    return request.app.state.catalog.select_catalog(
+        user_id, selection.birth_decade, selection.occupation, selection.gender,
+    )

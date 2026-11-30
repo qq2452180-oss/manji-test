@@ -17,13 +17,13 @@ from src.tests.test_home import home_app, new_user
 
 MODEL_YAML = """full_biography_by_decade:
   decades:
-    - decade: 八十年代卷
+    - decade: 青年
       sections:
         - section: 第一节 教育热、文凭热与职业起步
           topics:
             - title: 第一次独自备课
               description: 刚开始教书时，您是怎么准备一堂课的？
-    - decade: 九十年代卷
+    - decade: 三十岁前后
       sections:
         - section: 第一节 市场经济下的职业震荡
           topics:
@@ -68,7 +68,7 @@ def wait_for_catalog(client, headers, status):
 @pytest.fixture
 def chapters():
     return [
-        {"id": index, "title": volume["decade"], "topics": [
+        {"id": index, "title": volume["title"], "topics": [
             {**topic, "section_title": section["section"]}
             for section in volume["sections"] for topic in section["topics"]
         ]}
@@ -89,10 +89,18 @@ def test_parse_matches_existing_chapters_and_sections_without_changing_catalog(c
     assert chapters == original
 
 
+def test_pending_occupation_response_can_use_original_volume_titles(chapters):
+    old_response = MODEL_YAML.replace("decade: 青年", "decade: 八十年代卷").replace(
+        "decade: 三十岁前后", "decade: 九十年代卷",
+    )
+    expected = parse_occupation_topics(MODEL_YAML, chapters)
+    assert parse_occupation_topics(old_response, chapters, birth_decade=60) == expected
+
+
 @pytest.mark.parametrize("source, message", [
     ("", "full_biography_by_decade"),
     ("full_biography_by_decade: {}", "decades"),
-    (MODEL_YAML.replace("八十年代卷", "不存在的卷"), "不存在卷"),
+    (MODEL_YAML.replace("青年", "不存在的卷"), "不存在卷"),
     (MODEL_YAML.replace("第一节 教育热、文凭热与职业起步", "第一节 市场经济下的职业震荡"), "不存在小节"),
     (MODEL_YAML.replace("第一次独自备课", '"   "'), "title"),
     (MODEL_YAML.replace("刚开始教书时，您是怎么准备一堂课的？", "null"), "description"),
@@ -217,12 +225,13 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
         model.assert_not_called()
         for invalid in ("", "   ", "职" * 51, 42):
             assert client.put(path, headers=headers, json={"birth_decade": 60, "occupation": invalid}).status_code == 422
-        selection = {"birth_decade": 60, "occupation": "教师"}
+        selection = {"birth_decade": 60, "occupation": "教师", "gender": "female"}
         try:
             response = client.put(path, headers=headers, json=selection)
             assert response.status_code == 200
             initial = response.json()
             assert initial["occupation"] == "教师"
+            assert initial["gender"] == "female"
             assert initial["occupation_status"] == "generating"
             assert sum(len(chapter["topics"]) for chapter in initial["chapters"]) == 145
             assert started.wait(1)
@@ -232,6 +241,7 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
         finally:
             release.set()
         catalog = wait_for_catalog(client, headers, "completed")
+        assert catalog["gender"] == "female"
         assert sum(len(chapter["topics"]) for chapter in catalog["chapters"]) == 145 + addition_count
         assert model.call_count == 1
         messages = model.call_args.args[0]
@@ -242,7 +252,7 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
         assert supplied["occupation"] == "教师"
         volumes = supplied["full_biography_by_decade"]["decades"]
         assert sum(len(section["topics"]) for volume in volumes for section in volume["sections"]) == 145
-        assert volumes[2]["decade"] == "八十年代卷"
+        assert volumes[2]["decade"] == "青年"
         assert volumes[2]["sections"][0]["section"] == "第一节 教育热、文凭热与职业起步"
         assert client.get(path, headers=headers).json() == catalog
         assert client.put(path, headers=headers, json=selection).json() == catalog
@@ -263,7 +273,7 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
         assert model.call_count == 1
 
 
-@pytest.mark.parametrize("failure", [TimeoutError("private model details"), "invalid: [", MODEL_YAML.replace("九十年代卷", "未知卷")])
+@pytest.mark.parametrize("failure", [TimeoutError("private model details"), "invalid: [", MODEL_YAML.replace("三十岁前后", "未知卷")])
 def test_generation_failure_keeps_base_topics_and_can_retry(home_app, monkeypatch, failure):
     model = Mock(side_effect=failure) if isinstance(failure, Exception) else Mock(return_value=failure)
     monkeypatch.setattr("src.service.catalog.occupation_topics.call_qwen_thinking", model)

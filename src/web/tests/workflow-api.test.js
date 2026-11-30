@@ -165,13 +165,18 @@ describe('workflow identity', () => {
 });
 
 describe('workflow requests', () => {
-  it.each([null, '教师'])('submits decade and optional occupation %s together', async occupation => {
+  it.each([
+    [null, undefined, null],
+    ['教师', null, null],
+    ['教师', 'male', 'male'],
+    [null, 'female', 'female'],
+  ])('submits decade, occupation %s and optional gender %s together', async (occupation, gender, expectedGender) => {
     useMember();
-    fetch.mockResolvedValue(response({ birth_decade: 60, occupation, chapters: [] }));
-    expect(await api.saveBirthDecade(60, occupation)).toMatchObject({ birth_decade: 60, occupation });
+    fetch.mockResolvedValue(response({ birth_decade: 60, occupation, gender: expectedGender, chapters: [] }));
+    expect(await api.saveBirthDecade(60, occupation, gender)).toMatchObject({ birth_decade: 60, occupation, gender: expectedGender });
     expect(fetch.mock.calls[0][0]).toBe('/api/catalog/mine');
     expect(fetch.mock.calls[0][1].method).toBe('PUT');
-    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ birth_decade: 60, occupation });
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ birth_decade: 60, occupation, gender: expectedGender });
   });
 
   it('reads the account catalog and normalizes resource identifiers', async () => {
@@ -250,6 +255,31 @@ describe('workflow requests', () => {
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ rebase: true });
   });
 
+  it('accepts background work and queries its status without repeating the finish request', async () => {
+    useMember();
+    fetch.mockResolvedValueOnce(response({ session_id: 42, status: 'running', selected_topic: { id: 101, chapter_id: 8 } }, 202));
+    await expect(api.startBackgroundFinish('0042')).resolves.toEqual({ session_id: '42', status: 'running', selected_topic: { id: 101, chapter_id: '8' } });
+    expect(fetch.mock.calls[0][0]).toBe('/api/interviews/42/finish-background');
+    expect(fetch.mock.calls[0][1]).toMatchObject({ method: 'POST', headers: { 'X-Manji-Session-Id': memberSessionId } });
+    expect(fetch.mock.calls[0][1].body).toBeUndefined();
+    fetch.mockResolvedValueOnce(response({ session_id: 42, status: 'completed', story_id: 73 }));
+    await expect(api.getBackgroundFinish(42)).resolves.toMatchObject({ session_id: '42', status: 'completed', story_id: '73' });
+    expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'GET', cache: 'no-store' });
+    fetch.mockResolvedValueOnce(response({ session_id: 42, status: 'running' }, 202));
+    await api.startBackgroundFinish(42, { rebase: true });
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ rebase: true });
+  });
+
+  it('rejects a late background result after the account changes', async () => {
+    useMember();
+    const pending = deferred();
+    fetch.mockReturnValueOnce(pending.promise);
+    const starting = api.startBackgroundFinish(42);
+    useGuest();
+    pending.resolve(response({ session_id: 42, status: 'running' }, 202));
+    await expect(starting).rejects.toMatchObject({ code: 'AUTH_CONTEXT_CHANGED' });
+  });
+
   it('uses the current interview and reading routes with exact text input', async () => {
     useGuest();
     fetch.mockResolvedValue(response({ session_id: 41, story_id: 73, chapter_id: 8 }));
@@ -310,6 +340,107 @@ describe('workflow requests', () => {
   it.each([undefined, null, 0, -1, 1.5, true, '', '1e2', '1/next', Number.MAX_SAFE_INTEGER + 1])('rejects invalid identifier %s before requests', async id => {
     if (id != null) await expect(api.startInterview(id)).rejects.toMatchObject({ code: 'INVALID_ID' });
     await expect(api.getStory(id)).rejects.toMatchObject({ code: 'INVALID_ID' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('workflow interview photos', () => {
+  const photoResponse = (body, mime = body.type) => ({
+    ok: true, status: 200, headers: { get: () => mime }, blob: async () => body,
+  });
+
+  it('uploads one photo with its exact text to the same interview using authenticated multipart', async () => {
+    useMember();
+    const file = new File(['photo bytes'], '老照片.png', { type: 'image/png' });
+    fetch.mockResolvedValue(response({ session_id: 41, status: 'interview_replied' }, 201));
+    await expect(api.uploadInterviewPhoto('0041', file, ' 原话\n下一段 ')).resolves.toEqual({ session_id: '41', status: 'interview_replied' });
+    const [url, options] = fetch.mock.calls[0];
+    expect(url).toBe('/api/interviews/41/photos');
+    expect(options).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'X-Manji-Session-Id': memberSessionId } });
+    expect(options.headers['Content-Type']).toBeUndefined();
+    expect(options.body).toBeInstanceOf(FormData);
+    expect([...options.body.keys()]).toEqual(['photo', 'text']);
+    expect(options.body.get('photo')).toMatchObject({ name: file.name, size: file.size, type: file.type });
+    expect(options.body.get('text')).toBe(' 原话\n下一段 ');
+    await api.uploadInterviewPhoto(41, file);
+    expect(fetch.mock.calls[1][1].body.get('text')).toBe('');
+  });
+
+  it.each(['image/jpeg', 'image/png', 'image/webp'])('reads a private %s photo as a Blob', async mime => {
+    useMember();
+    const image = new Blob(['image bytes'], { type: mime });
+    fetch.mockResolvedValue(photoResponse(image));
+    await expect(api.getInterviewPhoto('0041', '0007')).resolves.toBe(image);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/interviews/41/photos/7', expect.objectContaining({
+      method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: expect.objectContaining({ 'X-Manji-Session-Id': memberSessionId }),
+    }));
+  });
+
+  it('explains gateway size rejections and preserves the photo service’s specific detail', async () => {
+    useMember();
+    const image = new File(['photo bytes'], '老照片.jpg', { type: 'image/jpeg' });
+    fetch.mockResolvedValueOnce({ ok: false, status: 413, headers: { get: () => 'text/html' } });
+    await expect(api.uploadInterviewPhoto(41, image)).rejects.toMatchObject({
+      status: 413, message: '照片超过上传大小限制，请缩小后再发送。',
+    });
+    fetch.mockResolvedValueOnce(response({ detail: '照片像素过大，请缩小后上传' }, 413));
+    await expect(api.uploadInterviewPhoto(41, image)).rejects.toMatchObject({ message: '照片像素过大，请缩小后上传' });
+  });
+
+  it.each(['image/svg+xml', 'text/html', 'application/json'])('rejects an unexpected successful %s preview response', async mime => {
+    useMember();
+    fetch.mockResolvedValue({ ...photoResponse(new Blob(['not a supported photo'], { type: mime })), json: async () => ({ detail: 'unexpected payload' }) });
+    await expect(api.getInterviewPhoto(41, 7)).rejects.toMatchObject({ code: 'PHOTO_PREVIEW_INVALID' });
+  });
+
+  it('rejects non-image or empty blob bodies even with a photo response header', async () => {
+    useMember();
+    for (const value of [{ type: 'image/png', size: 10 }, new Blob(['html'], { type: 'text/html' })]) {
+      fetch.mockResolvedValueOnce(photoResponse(value, 'image/png'));
+      await expect(api.getInterviewPhoto(41, 7)).rejects.toMatchObject({ code: 'PHOTO_PREVIEW_INVALID' });
+    }
+    fetch.mockResolvedValueOnce(photoResponse(new Blob([], { type: 'image/png' })));
+    await expect(api.getInterviewPhoto(41, 7)).rejects.toMatchObject({ code: 'PHOTO_PREVIEW_EMPTY' });
+  });
+
+  it('keeps JSON permission errors for private images', async () => {
+    useMember();
+    fetch.mockResolvedValue(response({ detail: '照片不存在' }, 404));
+    await expect(api.getInterviewPhoto(41, 7)).rejects.toMatchObject({ status: 404, message: '照片不存在' });
+  });
+
+  it('discards an upload response after the active account changes', async () => {
+    useMember();
+    const pending = deferred();
+    fetch.mockReturnValueOnce(pending.promise);
+    const uploading = api.uploadInterviewPhoto(41, new File(['image'], 'photo.png', { type: 'image/png' }));
+    useGuest();
+    pending.resolve(response({ session_id: 41, status: 'interview_replied' }, 201));
+    await expect(uploading).rejects.toMatchObject({ code: 'AUTH_CONTEXT_CHANGED' });
+    expect(getAuthToken()).toBe(guestToken);
+  });
+
+  it('discards a photo when the active account changes while reading its bytes', async () => {
+    useMember();
+    const pending = deferred();
+    const blob = vi.fn(() => pending.promise);
+    fetch.mockResolvedValue({ ...photoResponse(null, 'image/png'), blob });
+    const reading = api.getInterviewPhoto(41, 7);
+    await Promise.resolve();
+    expect(blob).toHaveBeenCalledOnce();
+    useGuest();
+    pending.resolve(new Blob(['image'], { type: 'image/png' }));
+    await expect(reading).rejects.toMatchObject({ code: 'AUTH_CONTEXT_CHANGED' });
+  });
+
+  it('rejects invalid resource IDs and missing photo data before a request', async () => {
+    useMember();
+    const file = new File(['image'], 'photo.png', { type: 'image/png' });
+    await expect(api.uploadInterviewPhoto('../41', file)).rejects.toMatchObject({ code: 'INVALID_ID' });
+    await expect(api.getInterviewPhoto(41, '../7')).rejects.toMatchObject({ code: 'INVALID_ID' });
+    await expect(api.getInterviewPhoto(-1, 7)).rejects.toMatchObject({ code: 'INVALID_ID' });
+    await expect(api.uploadInterviewPhoto(41, null)).rejects.toMatchObject({ code: 'PHOTO_REQUIRED' });
+    await expect(api.uploadInterviewPhoto(41, new Blob([]))).rejects.toMatchObject({ code: 'PHOTO_REQUIRED' });
     expect(fetch).not.toHaveBeenCalled();
   });
 });
@@ -387,16 +518,24 @@ describe('workflow voice calls', () => {
 });
 
 describe('workflow navigation', () => {
+  it('redirects old status-page links to the life map with validated identifiers', () => {
+    expect(navigation.finishingHomeUrl(42, { chapterId: 8, storyId: 73 })).toBe('./index.html?finish_session_id=42&chapter_id=8&story_id=73');
+    expect(navigation.legacyOrganizingRedirect('?session_id=42&story_id=73')).toBe('./index.html?finish_session_id=42&story_id=73');
+    for (const query of ['', '?session_id=42&session_id=43', '?session_id=../other', '?session_id=42&story_id=oops']) {
+      expect(navigation.legacyOrganizingRedirect(query)).toBe('./index.html');
+    }
+  });
+
   it('builds current relative routes from numeric identifiers without a local catalog', () => {
     expect(navigation.homeUrl()).toBe('./index.html');
     expect(navigation.homeUrl('008')).toBe('./index.html?chapter_id=8');
     expect(navigation.interviewUrl()).toBe('./interview.html');
     expect(navigation.interviewUrl({ topicId: 101, chapterId: 8, sessionId: 41 }))
       .toBe('./interview.html?topic_id=101&chapter_id=8&session_id=41');
-    expect(navigation.organizingUrl(41)).toBe('./organizing.html?session_id=41');
+    expect(navigation.organizingUrl(41)).toBe('./index.html?finish_session_id=41');
     expect(navigation.interviewUrl({ topicId: 101, chapterId: 8, sessionId: 42, storyId: 73 }))
       .toBe('./interview.html?topic_id=101&chapter_id=8&session_id=42&story_id=73');
-    expect(navigation.organizingUrl(42, { storyId: 73 })).toBe('./organizing.html?session_id=42&story_id=73');
+    expect(navigation.organizingUrl(42, { storyId: 73 })).toBe('./index.html?finish_session_id=42&story_id=73');
     expect(navigation.storyUrl(73, { sessionId: 41 })).toBe('./story.html?story_id=73&session_id=41');
     expect(navigation.biographyUrl()).toBe('./biography.html');
     expect(navigation.chapterUrl(8)).toBe('./chapter.html?chapter_id=8');

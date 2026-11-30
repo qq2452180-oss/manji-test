@@ -254,13 +254,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.sms-send-status { margin-top: 8px; color: #776d64; font-size: 14px; line-height: 1.6; }
+.sms-send-status { margin-top: 8px; color: #776d64; font-size: calc(14px * var(--manji-text-scale,1)); line-height: 1.6; }
 .sms-captcha { width: min(340px, calc(100% - 32px)); max-height: calc(100dvh - 32px); margin: auto; padding: 0; box-shadow: 0 16px 48px #34251d33; }
 .sms-captcha::backdrop { background: #261e1880; }
 .captcha-content { display: grid; gap: 14px; padding: 20px; }
 .captcha-content .dialog-header { margin: 0; }
-.captcha-content h2 { margin: 0; font-size: 22px; }
-.captcha-content .dialog-header button { font-size: 24px; line-height: 1; }
+.captcha-content h2 { margin: 0; font-size: calc(22px * var(--manji-text-scale,1)); }
+.captcha-content .dialog-header button { font-size: calc(24px * var(--manji-text-scale,1)); line-height: 1; }
 .captcha-content .notice { margin: 0; }
 .captcha-content .paper-input[aria-invalid="true"] { border-color: #b4523e; }
 .captcha-image-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }

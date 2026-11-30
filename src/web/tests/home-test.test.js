@@ -22,11 +22,17 @@ describe('standalone home preview', () => {
     let wrapper = mount(HomeTestPage);
     expect(wrapper.get('h1').text()).toBe('主人公资料');
     expect(wrapper.get('[type="submit"]').element.disabled).toBe(true);
+    expect(wrapper.find('input[name="gender"]:checked').exists()).toBe(false);
     await wrapper.get('input[value="70"]').setValue();
+    await wrapper.get('input[name="gender"][value="male"]').setValue();
+    await wrapper.get('input[name="gender"][value="female"]').setValue();
+    expect(wrapper.get('input[name="gender"][value="male"]').element.checked).toBe(false);
+    expect(wrapper.get('input[name="gender"][value="female"]').element.checked).toBe(true);
     await wrapper.get('select[name="occupation"]').setValue('教师');
     await wrapper.get('form').trigger('submit'); await flushPromises();
     expect(wrapper.find('form').exists()).toBe(false);
-    expect(wrapper.get('.decade-current').text()).toContain('70 后 · 教师');
+    expect(wrapper.get('.decade-current').text()).toContain('70 后 · 女 · 教师');
+    expect(JSON.parse(sessionStorage.getItem(storageKey))).toMatchObject({ birthDecade: 70, occupation: '教师', gender: 'female' });
     expect(wrapper.find('.decade-current button').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('想起哪段，就从哪段讲，不必按顺序。');
     const next = wrapper.findAll('[role="tab"]')[1];
@@ -35,7 +41,29 @@ describe('standalone home preview', () => {
     wrapper.unmount();
     wrapper = mount(HomeTestPage); await flushPromises();
     expect(wrapper.find('form').exists()).toBe(false);
+    expect(wrapper.get('.decade-current').text()).toContain('70 后 · 女 · 教师');
     expect(wrapper.get('[role="tab"][aria-selected="true"]').attributes('data-testid')).toBe(selected);
+    expect(network).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('allows confirmation without choosing a gender', async () => {
+    const wrapper = mount(HomeTestPage);
+    await wrapper.get('input[value="60"]').setValue();
+    expect(wrapper.get('[type="submit"]').element.disabled).toBe(false);
+    expect(wrapper.find('input[name="gender"]:checked').exists()).toBe(false);
+    await wrapper.get('form').trigger('submit'); await flushPromises();
+    expect(JSON.parse(sessionStorage.getItem(storageKey))).toMatchObject({ birthDecade: 60, occupation: null, gender: null });
+    expect(wrapper.get('.decade-current').text()).toBe('主人公：60 后');
+    expect(network).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each([undefined, null])('restores older selections with gender %s', async gender => {
+    sessionStorage.setItem(storageKey, JSON.stringify({ birthDecade: 60, occupation: '教师', gender }));
+    const wrapper = mount(HomeTestPage); await flushPromises();
+    expect(wrapper.find('form').exists()).toBe(false);
+    expect(wrapper.get('.decade-current').text()).toBe('主人公：60 后 · 教师');
     expect(network).not.toHaveBeenCalled();
     wrapper.unmount();
   });

@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import SmsLoginForm from '../components/SmsLoginForm.vue';
 import { getAuthToken, getCurrentUser, loginAccount, loginWithSms, registerAccount } from '../lib/api.js';
 import { safeNext } from '../lib/login-helpers.js';
+import { pageBackLabel } from '../lib/page-back.js';
 import { navigate } from '../lib/navigation.js';
 import '../styles/profile.css';
 import '../styles/phone-login.css';
@@ -83,8 +85,8 @@ onBeforeUnmount(() => { alive = false; ++version; password.value = ''; confirmat
 </script>
 
 <template>
-  <main class="page-body login-page account-login-page phone-login-page">
-    <a v-if="member" class="login-back" :href="next">‹ 返回慢记</a>
+  <main class="page-body login-page account-login-page phone-login-page" data-testid="connected-login-page">
+    <PageBack v-if="member" class="login-back" :href="next">{{ pageBackLabel(next) }}</PageBack>
     <div class="login-brand"><div class="brand-mark" aria-hidden="true">慢</div><h1 class="brand-title">慢记</h1></div>
     <section class="login-actions" aria-label="账号登录">
       <p v-if="checking" class="account-status" role="status">正在确认登录状态…</p>
@@ -121,5 +123,5 @@ onBeforeUnmount(() => { alive = false; ++version; password.value = ''; confirmat
 
 <style scoped>
 .other-login-methods { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; column-gap: 10px; margin-top: 20px; }
-.other-login-methods .paper-link { min-height: 44px; padding: 8px 0; font-size: 15px; }
+.other-login-methods .paper-link { min-height: 44px; padding: 8px 0; font-size: calc(15px * var(--manji-text-scale,1)); }
 </style>

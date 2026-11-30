@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import { prototypeChapters } from '../lib/life-map-topics.js';
 import { prototypeHomeUrl, prototypeHistoryUrl, prototypeInterviewUrl, prototypeOrganizingUrl, prototypeStoryUrl, prototypeSource } from '../lib/prototype-topic.js';
 import { usePrototypeState, resolvePrototypeSession, getPrototypeSessionTurns } from '../lib/prototype-state.js';
@@ -65,7 +66,7 @@ onBeforeUnmount(() => window.removeEventListener('pageshow', refresh));
 <template>
   <main class="prototype-history" data-testid="prototype-history-page">
     <header class="prototype-history-header">
-      <a :href="back.href"><span aria-hidden="true">‹</span> {{ back.label }}</a>
+      <PageBack :href="back.href">{{ back.label }}</PageBack>
       <span v-if="detailMode && session">{{ session.turns ? '话题讲述' : '讲述记录' }}</span>
     </header>
     <div class="prototype-history-content">

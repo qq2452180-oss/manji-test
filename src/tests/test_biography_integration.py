@@ -255,3 +255,33 @@ def test_manual_story_edit_does_not_update_biography_or_reopen_finished_processi
         assert success(client.get("/api/home", headers=headers))["unfinished_interview"] is None
         assert success(client.get(f"/api/stories/{result['story_id']}", headers=headers))["pending_processing"] is None
         models.merger.assert_called_once()
+
+
+def test_concurrent_chapter_edit_survives_stale_save_and_merge(guest_database, models, tmp_path):
+    with TestClient(app(guest_database, tmp_path)) as client:
+        _, headers = new_user(client)
+        _, other_headers = new_user(client)
+        success(client.post(begin(client, headers) + "/finish", headers=headers))
+        old = biography(client, headers)
+        edit = {"body": "一、故乡\n\n我小时候住在河边。", "expected_updated_time": old["updated_time"]}
+        assert client.patch("/api/biography", json=edit).status_code == 401
+        assert client.patch("/api/biography", headers=other_headers, json=edit).status_code == 409
+        assert biography(client, other_headers)["body"] is None
+        assert client.patch("/api/biography", headers=headers, json={**edit, "body": " "}).status_code == 422
+
+        def edit_while_merging(messages, **kwargs):
+            saved = success(client.patch("/api/biography", headers=headers, json=edit))
+            assert saved["body"] == edit["body"] and saved["updated_time"] != old["updated_time"]
+            return biography_reply(messages, **kwargs)
+
+        models.merger.side_effect = edit_while_merging
+        models.writer.return_value = json.dumps({"title": "学木工", "body": SECOND})
+        path = begin(client, headers, SECOND) + "/finish"
+        assert client.post(path, headers=headers).status_code == 502
+        stale = client.patch("/api/biography", headers=headers, json={**edit, "body": "过时的稿件。"})
+        assert stale.status_code == 409
+        assert biography(client, headers)["body"] == edit["body"]
+
+        models.merger.side_effect = biography_reply
+        success(client.post(path, headers=headers))
+        assert biography(client, headers)["body"] == edit["body"] + "\n\n" + SECOND

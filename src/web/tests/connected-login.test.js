@@ -8,13 +8,13 @@ import ConnectedUtilityPage from '../src/pages/ConnectedUtilityPage.vue';
 import * as api from '../src/lib/api.js';
 import { safeNext } from '../src/lib/login-helpers.js';
 import { navigate } from '../src/lib/navigation.js';
-import { ensureIdentity } from '../src/lib/workflow-api.js';
+import { ensureIdentity, getCatalog } from '../src/lib/workflow-api.js';
 
 vi.mock('../src/lib/api.js', async original => ({
   ...(await original()), getCurrentUser: vi.fn(), loginAccount: vi.fn(), registerAccount: vi.fn(), restoreGuest: vi.fn(),
   sendSmsCode: vi.fn(), getSmsCaptcha: vi.fn(), loginWithSms: vi.fn(), logout: vi.fn(),
 }));
-vi.mock('../src/lib/workflow-api.js', async original => ({ ...(await original()), ensureIdentity: vi.fn() }));
+vi.mock('../src/lib/workflow-api.js', async original => ({ ...(await original()), ensureIdentity: vi.fn(), getCatalog: vi.fn() }));
 vi.mock('../src/lib/navigation.js', () => ({ navigate: vi.fn(), reloadPage: vi.fn() }));
 beforeEach(() => {
   vi.resetAllMocks();
@@ -338,6 +338,8 @@ describe('connected SMS login', () => {
     expect(wrapper.find('form').exists()).toBe(false);
     const link = wrapper.findAll('a').find(anchor => anchor.text().includes('继续使用'));
     expect(link.attributes('href')).toBe('/web/history.html?session_id=12');
+    expect(wrapper.get('a.login-back').text()).toBe('返回讲述记录');
+    expect(wrapper.get('a.login-back').attributes('href')).toBe(link.attributes('href'));
     expect(api.sendSmsCode).not.toHaveBeenCalled();
   });
 });
@@ -590,17 +592,27 @@ describe('connected account entry', () => {
     api.setAuthToken('member-token');
     api.getCurrentUser.mockResolvedValue({ id: 7, is_guest: false });
     ensureIdentity.mockResolvedValue({ user_id: 7, is_guest: false });
+    getCatalog.mockResolvedValue({ birth_decade: 60, gender: 'female', occupation: '教师', chapters: [] });
     const wrapper = mount(ConnectedAccessGate, { slots: { default: () => h(ConnectedUtilityPage) } });
     await flushPromises();
-    expect(wrapper.text()).toContain('已登录');
+    expect(wrapper.get('h1').text()).toBe('我的');
+    expect(wrapper.get('[data-testid="profile-information"]').text()).toContain('60 后 · 女 · 教师');
+    expect(getCatalog).toHaveBeenCalledOnce();
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('注册并保留我的故事');
     expect(wrapper.find('[data-testid="restart-experience"]').exists()).toBe(false);
     ensureIdentity.mockRejectedValue(new api.ApiError('请先登录', { status: 401 }));
     api.logout.mockRejectedValueOnce(new Error('暂时无法连接')).mockImplementationOnce(async () => api.setAuthToken(''));
-    await wrapper.get('button').trigger('click'); await flushPromises();
-    expect(wrapper.text()).toContain('暂时无法连接');
+    await wrapper.get('[data-testid="profile-signout"]').trigger('click');
+    const dialog = wrapper.get('[data-testid="profile-signout-dialog"]');
+    expect(dialog.element.open).toBe(true);
+    expect(api.logout).not.toHaveBeenCalled();
+    await dialog.get('[data-testid="confirm-signout"]').trigger('click'); await flushPromises();
+    expect(dialog.get('[role="alert"]').text()).toContain('暂时无法连接');
+    expect(dialog.element.open).toBe(true);
     expect(api.getAuthToken()).toBe('member-token');
-    await wrapper.get('button').trigger('click'); await flushPromises();
+    await dialog.get('[data-testid="confirm-signout"]').trigger('click'); await flushPromises();
+    expect(api.logout).toHaveBeenCalledTimes(2);
     expect(api.getAuthToken()).toBe('');
     expect(wrapper.findComponent(ConnectedUtilityPage).exists()).toBe(false);
     expect(api.restoreGuest).not.toHaveBeenCalled();

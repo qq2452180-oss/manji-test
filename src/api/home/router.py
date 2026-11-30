@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ...service.home import HomeError
 from ..auth.dependencies import get_current_user_id
@@ -24,6 +24,13 @@ class StoryUpdate(BaseModel):
     body: str
     photo_layout: list[StoryPhotoPosition]
     expected_version: int | None = Field(default=None, gt=0)
+
+
+class BiographyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    body: str = Field(min_length=1)
+    expected_updated_time: AwareDatetime
 
 
 async def home_error(_request: Request, exc: HomeError):
@@ -60,6 +67,11 @@ def update_story(
 @router.get("/api/biography")
 def get_biography(request: Request, user_id: int = Depends(get_current_user_id)):
     return request.app.state.home.get_biography(user_id)
+
+
+@router.patch("/api/biography")
+def update_biography(body: BiographyUpdate, request: Request, user_id: int = Depends(get_current_user_id)):
+    return request.app.state.home.update_biography(user_id, body.body, body.expected_updated_time)
 
 
 @router.get("/api/chapters/{chapter_id}")

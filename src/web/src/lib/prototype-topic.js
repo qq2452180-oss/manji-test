@@ -71,8 +71,11 @@ export function prototypeBackLink(search = '', context = {}) {
     const href = prototypeStoryUrl(chapterId, contentId, { storyId, sessionId, from });
     if (href) return { href, label: '返回故事' };
   }
-  if (from === 'biography') return { href: prototypeBiographyUrl(), label: '返回传记' };
-  if (from === 'chapter') return { href: prototypeChapterUrl(chapterId), label: '返回章节' };
+  if (from === 'chapter') {
+    const href = prototypeChapterUrl(chapterId);
+    return { href, label: href === prototypeBiographyUrl() ? '返回我的传记' : '返回章节' };
+  }
+  if (from === 'biography') return { href: prototypeBiographyUrl(), label: '返回我的传记' };
   if (from === 'history') return { href: prototypeHistoryUrl(params.get('session_id') || undefined), label: '返回讲述记录' };
   return { href: prototypeHomeUrl(chapterId), label: '返回人生轨迹' };
 }

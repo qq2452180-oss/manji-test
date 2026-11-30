@@ -31,7 +31,8 @@ def repository_with(body="", **context):
     })
     repository.get.side_effect = lambda *_: deepcopy(current) if current["body"] else None
 
-    def save(_user_id, body):
+    def save(_user_id, body, expected_updated_time):
+        assert expected_updated_time == current.get("updated_time")
         current["body"] = body
         return deepcopy(current)
 
@@ -192,7 +193,7 @@ def test_database_baseline_keeps_history_order_global_stories_and_account_isolat
     with pytest.raises(ValueError, match="未找到"):
         repository.prepare(owner, foreign)
 
-    repository.save(owner, "已保存的完整传记。")
+    repository.save(owner, "已保存的完整传记。", None)
     with psycopg.connect(guest_database) as connection:
         connection.execute("UPDATE story SET life_event_id = %s WHERE id = %s", (foreign_event, target))
     saved = repository.prepare(owner, target)
@@ -245,12 +246,12 @@ def test_database_save_replaces_only_the_owners_body_and_survives_restart(guest_
     other = add_user(guest_database, "other")
     repository = BiographyRepository(guest_database)
 
-    saved = repository.save(owner, "第一篇。")
+    saved = repository.save(owner, "第一篇。", None)
     assert saved["body"] == "第一篇。"
     assert saved["updated_time"] is not None
     assert repository.get(other) is None
-    repository.save(other, "另一个用户的传记。")
-    updated = repository.save(owner, "新版全文。")
+    repository.save(other, "另一个用户的传记。", None)
+    updated = repository.save(owner, "新版全文。", saved["updated_time"])
     restarted = BiographyRepository(guest_database)
     assert restarted.get(owner) == updated
     assert restarted.get(other)["body"] == "另一个用户的传记。"
@@ -258,5 +259,5 @@ def test_database_save_replaces_only_the_owners_body_and_survives_restart(guest_
         assert connection.execute("SELECT count(*) FROM biography WHERE user_id = %s", (owner,)).fetchone() == (1,)
 
     with pytest.raises(ValueError, match="不能为空"):
-        repository.save(owner, " ")
+        repository.save(owner, " ", updated["updated_time"])
     assert restarted.get(owner) == updated

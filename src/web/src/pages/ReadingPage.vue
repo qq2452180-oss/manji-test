@@ -61,7 +61,8 @@ onMounted(() => { if (document.hidden) loader.hide(); else void load(); });
 </script>
 
 <template>
-  <PageHeader :title="isGuest ? '体验预览' : titles[kind]" :back="kind === 'biography' || !reader ? entryPage : 'biography.html'" :home="entryPage" />
+  <PageHeader :title="isGuest ? '体验预览' : titles[kind]" :back="kind === 'biography' || !reader ? entryPage : 'biography.html'"
+    :back-label="isGuest && kind !== 'biography' ? '返回体验预览' : undefined" :home="entryPage" />
   <main :class="kind === 'story' ? 'page-body story-page' : `paper-page ${kind}-page${kind === 'biography' && isMember ? ' with-navigation' : ''}`">
     <section v-if="isGuest" class="trial-preview-note" aria-label="体验模式"><p>这里是本次体验的故事预览。</p><p>登录或注册后，可以继续讲述新的经历。</p><a class="paper-link" href="./login.html?trial=1">登录 / 注册，继续使用 →</a></section>
     <template v-if="kind === 'biography'">

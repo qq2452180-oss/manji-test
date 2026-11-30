@@ -46,7 +46,7 @@ def test_empty_biography_and_chapter_do_not_include_other_accounts(home_app, gue
         biography = client.get("/api/biography", headers=headers)
         assert biography.status_code == 200
         assert biography.headers["cache-control"] == "private, no-store"
-        assert biography.json() == {"last_story_time": None, "chapters": [], "body": None}
+        assert biography.json() == {"last_story_time": None, "chapters": [], "body": None, "updated_time": None}
         chapter = client.get("/api/chapters/1", headers=headers)
         assert chapter.status_code == 200
         assert chapter.headers["cache-control"] == "private, no-store"
@@ -75,6 +75,7 @@ def test_all_owned_chapters_and_stories_are_ordered_without_home_limit(home_app,
         biography = client.get("/api/biography", headers=headers).json()
         assert biography == {
             "body": None,
+            "updated_time": None,
             "last_story_time": "2026-10-22T00:00:00+00:00",
             "chapters": [
                 {"chapter_id": 3, "title": "青年", "story_count": 1},
@@ -92,6 +93,7 @@ def test_all_owned_chapters_and_stories_are_ordered_without_home_limit(home_app,
             )}
         assert client.get("/api/biography", headers=other_headers).json() == {
             "body": None,
+            "updated_time": None,
             "last_story_time": "2026-10-23T00:00:00+00:00",
             "chapters": [{"chapter_id": 1, "title": "童年", "story_count": 1}],
         }

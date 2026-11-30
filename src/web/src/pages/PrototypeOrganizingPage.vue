@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import { prototypeChapters } from '../lib/life-map-topics.js';
 import { prototypeBackLink, prototypeHomeUrl, prototypeInterviewUrl, prototypeStoryUrl } from '../lib/prototype-topic.js';
 import { usePrototypeState, resolvePrototypeSession, completePrototypeOrganization } from '../lib/prototype-state.js';
@@ -62,7 +63,10 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="prototype-organizing" data-testid="prototype-organizing-page">
-    <header class="prototype-organizing-header"><a :href="back.href"><span aria-hidden="true">‹</span> {{ back.label }}</a><span>整理讲述</span></header>
+    <header class="prototype-organizing-header">
+      <PageBack :href="back.href">{{ back.label }}</PageBack>
+      <span>整理讲述</span>
+    </header>
     <section v-if="!session" class="prototype-organizing-content">
       <h1>暂时找不到这段讲述</h1><a class="prototype-organizing-action" :href="homeUrl">返回人生轨迹</a>
     </section>

@@ -3,9 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import DecadeSelection from '../components/DecadeSelection.vue';
 import ChapterTopics from '../components/ChapterTopics.vue';
 import WorkflowNav from '../components/WorkflowNav.vue';
+import { useBackgroundFinishing } from '../composables/background-finishing.js';
 import { getAuthToken } from '../lib/api.js';
 import { getCatalog, getHome, normalizeId, saveBirthDecade } from '../lib/workflow-api.js';
-import { homeUrl, interviewUrl, loginUrl, organizingUrl, storyUrl } from '../lib/workflow-navigation.js';
+import { biographyUrl, homeUrl, interviewUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
 import { navigate } from '../lib/navigation.js';
 import '../styles/prototype-home.css';
 
@@ -15,6 +16,8 @@ try { if (params.getAll('chapter_id').length === 1) chapterId = normalizeId(para
 catch (_) { /* An invalid optional filter falls back to the first available chapter. */ }
 const chapters = ref([]), initialChapterId = ref(chapterId);
 const birthDecade = ref(null), saving = ref(false), saveError = ref('');
+const gender = ref(null);
+const genderLabel = computed(() => ({ male: '男', female: '女' })[gender.value] || '');
 const occupation = ref(null), occupationError = ref(''), occupationStatus = ref('');
 const homeHeading = ref(null);
 const loading = ref(true), error = ref(''), privateError = ref(''), authRequired = ref(false);
@@ -23,7 +26,10 @@ const progress = ref([]), progressLoading = ref(false);
 const toldTopics = computed(() => progress.value.filter(item => item.story_id).map(item => ({
   chapterId: String(item.chapter_id), contentId: String(item.topic_id),
 })));
-let alive = true, version = 0, occupationPoll;
+let alive = true, version = 0, progressRequest = 0, occupationPoll;
+const finishSessionId = params.getAll('finish_session_id').length === 1 ? params.get('finish_session_id') : '';
+const finishing = useBackgroundFinishing({ sessionId: finishSessionId, onCompleted: () => loadProgress(version) });
+const { notices: finishNotices, completedGlobal } = finishing;
 function stopOccupationPoll() { window.clearTimeout(occupationPoll); }
 function scheduleOccupationPoll() {
   stopOccupationPoll();
@@ -44,6 +50,7 @@ function scheduleOccupationPoll() {
 }
 function showCatalog(catalog) {
   birthDecade.value = catalog.birth_decade;
+  gender.value = catalog.gender || null;
   occupation.value = catalog.occupation || null;
   occupationError.value = catalog.occupation_error || '';
   occupationStatus.value = catalog.occupation_status || '';
@@ -53,7 +60,7 @@ function showCatalog(catalog) {
 async function load() {
   const epoch = ++version;
   stopOccupationPoll();
-  saving.value = false; saveError.value = ''; birthDecade.value = null; chapters.value = [];
+  saving.value = false; saveError.value = ''; birthDecade.value = null; gender.value = null; chapters.value = [];
   occupation.value = null; occupationError.value = ''; occupationStatus.value = '';
   loading.value = true; error.value = ''; privateError.value = ''; authRequired.value = false; progress.value = [];
   progressLoading.value = false;
@@ -67,26 +74,29 @@ async function load() {
 }
 async function loadProgress(epoch) {
   if (!getAuthToken()) return;
+  const request = ++progressRequest;
   progressLoading.value = true;
   try {
     const home = await getHome();
-    if (alive && epoch === version) {
+    if (alive && epoch === version && request === progressRequest) {
       if (!Array.isArray(home.topic_progress)) throw new Error('话题进度暂时无法读取，请重试。');
       progress.value = home.topic_progress;
+      privateError.value = ''; authRequired.value = false;
+      finishing.observeHome(home);
     }
   } catch (cause) {
-    if (alive && epoch === version) { privateError.value = cause.message; authRequired.value = cause.status === 401; }
+    if (alive && epoch === version && request === progressRequest) { privateError.value = cause.message; authRequired.value = cause.status === 401; }
   } finally {
-    if (alive && epoch === version) progressLoading.value = false;
+    if (alive && epoch === version && request === progressRequest) progressLoading.value = false;
   }
 }
-async function confirmDecade({ birthDecade: decade, occupation: selectedOccupation }) {
+async function confirmDecade({ birthDecade: decade, occupation: selectedOccupation, gender: selectedGender = null }) {
   if (saving.value) return;
   const epoch = ++version;
   stopOccupationPoll();
   saving.value = true; saveError.value = '';
   try {
-    const catalog = await saveBirthDecade(decade, selectedOccupation);
+    const catalog = await saveBirthDecade(decade, selectedOccupation, selectedGender);
     if (!alive || epoch !== version) return;
     if (birthDecade.value !== decade) {
       initialChapterId.value = '';
@@ -111,7 +121,8 @@ function selectTopic({ chapterId, contentId }) {
   if (progressLoading.value || privateError.value) return;
   const item = progress.value.find(value => String(value.topic_id) === contentId);
   if (item?.story_id) return navigate(storyUrl(item.story_id));
-  if (item?.status === 'organizing' && item.session_id) return navigate(organizingUrl(item.session_id));
+  if (item?.session_id && finishing.isFinishing(item.session_id)) return;
+  if (item?.status === 'organizing' && item.session_id) { finishing.track(item.session_id); return; }
   if (item?.status === 'in_progress' && item.session_id) return navigate(interviewUrl({ chapterId, topicId: contentId, sessionId: item.session_id }));
   if (item && item.status !== 'not_started') { privateError.value = '话题进度暂时无法确认，请重试。'; return; }
   navigate(interviewUrl({ chapterId, topicId: contentId }));
@@ -124,14 +135,23 @@ onBeforeUnmount(() => { alive = false; ++version; stopOccupationPoll(); window.r
   <main class="prototype-home connected-home" :class="{ 'is-choosing-profile': showingProfile }" data-testid="connected-home-page">
     <header class="prototype-home-header"><a class="prototype-brand" :href="homeUrl()"><svg class="prototype-time-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3" /></svg>慢记</a><span v-if="showingProfile" class="prototype-home-section">人生轨迹</span></header>
     <section class="prototype-home-intro"><h1 ref="homeHeading" tabindex="-1">{{ showingProfile ? '主人公资料' : '人生轨迹' }}</h1></section>
+    <div v-for="job in finishNotices" :key="job.session_id" class="connected-notice" :class="{ 'connected-error': !['running', 'idle'].includes(job.status) }" :role="job.status === 'running' ? 'status' : 'alert'" data-testid="background-finish-notice">
+      <template v-if="job.status === 'running'">讲述已保存，整理好后{{ job.selected_topic ? '可以从原话题查看。' : '可以在传记中查看。' }}</template>
+      <template v-else>
+        {{ job.selected_topic?.title ? `《${job.selected_topic.title}》：` : '' }}{{ job.error || '讲述已保留，可以继续整理。' }}
+        <a v-if="job.authRequired" :href="loginUrl()">重新登录后继续</a>
+        <button v-else type="button" class="connected-retry" :disabled="job.busy" data-testid="retry-background-finish" @click="finishing.retry(job)">{{ job.busy ? '正在提交…' : job.status === 'conflict' ? '按最新故事重新整理' : job.status === 'unavailable' ? '重新查看状态' : '继续整理' }}</button>
+      </template>
+    </div>
+    <p v-if="completedGlobal" class="connected-notice" role="status">故事已保存，<a :href="biographyUrl()">到传记中查看</a>。</p>
     <p v-if="loading" class="connected-notice" role="status">正在读取您的年代选择…</p>
     <div v-else-if="error" class="connected-notice connected-error" role="alert">{{ error }} <button class="connected-retry" @click="load">重试</button></div>
     <template v-else>
       <DecadeSelection v-if="!birthDecade" :busy="saving" :error="saveError" @confirm="confirmDecade" />
       <section v-if="birthDecade" aria-label="我的年代话题">
-        <div class="decade-current"><span>主人公：<strong>{{ birthDecade }} 后<span v-if="occupation"> · {{ occupation }}</span></strong></span></div>
+        <div class="decade-current"><span>主人公：<strong>{{ birthDecade }} 后<span v-if="genderLabel"> · {{ genderLabel }}</span><span v-if="occupation"> · {{ occupation }}</span></strong></span></div>
         <p v-if="occupationStatus === 'generating'" class="connected-notice" role="status" data-testid="occupation-generating">正在补充职业话题，您可以先讲已有话题。</p>
-        <p v-if="occupationError || occupationStatus === 'idle'" class="connected-notice" :class="{ 'connected-error': occupationError }" :role="occupationError ? 'alert' : 'status'">{{ occupationError || '职业话题尚未补充，您可以先讲已有话题。' }} <button type="button" class="connected-retry" :disabled="saving" @click="confirmDecade({ birthDecade, occupation })">{{ saving ? '正在保存…' : occupationError ? '重试补充' : '补充职业话题' }}</button></p>
+        <p v-if="occupationError || occupationStatus === 'idle'" class="connected-notice" :class="{ 'connected-error': occupationError }" :role="occupationError ? 'alert' : 'status'">{{ occupationError || '职业话题尚未补充，您可以先讲已有话题。' }} <button type="button" class="connected-retry" :disabled="saving" @click="confirmDecade({ birthDecade, occupation, gender })">{{ saving ? '正在保存…' : occupationError ? '重试补充' : '补充职业话题' }}</button></p>
         <p v-if="saveError" class="connected-error" role="alert">{{ saveError }}</p>
         <ChapterTopics :chapters="chapters" :initial-chapter-id="initialChapterId" :told-topics="toldTopics" told-label="已讲述" :topics-disabled="progressLoading || !!privateError" @select="selectTopic" @chapter-change="selectChapter" />
         <p v-if="progressLoading" class="connected-notice" role="status">正在读取话题进度…</p>

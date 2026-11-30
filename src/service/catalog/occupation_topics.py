@@ -3,7 +3,7 @@ import yaml
 
 from ...langgraph.llm import call_qwen_thinking
 from ...langgraph.prompt import load_occupation_topics_system_prompt
-from .templates import parse_volumes
+from .templates import parse_volumes, read_volumes
 
 
 class _Input(BaseModel):
@@ -44,10 +44,15 @@ def generate_occupation_topics(catalog: dict, *, reasoning_effort: str = "high")
     )
 
 
-def parse_occupation_topics(source: str, chapters: list[dict]) -> list[dict]:
+def parse_occupation_topics(source: str, chapters: list[dict], *, birth_decade: int | None = None) -> list[dict]:
     """校验模型 YAML，匹配现有卷和小节，返回去重后的新增话题。"""
     volumes = TypeAdapter(list[_Volume]).validate_python(parse_volumes(source))
     by_title = {chapter["title"]: chapter for chapter in chapters}
+    # 改名前发出的职业补题请求仍可能带着旧卷名返回。
+    if birth_decade is not None and any(volume.decade not in by_title for volume in volumes):
+        for template in read_volumes(birth_decade):
+            if template["title"] in by_title:
+                by_title.setdefault(template["decade"], by_title[template["title"]])
     seen = {(topic["title"].strip(), topic["description"].strip())
             for chapter in chapters for topic in chapter["topics"]}
     additions = []

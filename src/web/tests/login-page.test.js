@@ -61,7 +61,7 @@ describe('phone login prototype', () => {
     const wrapper = mount(LoginPage); await flushPromises();
     expect(wrapper.get('.member-account-note').text()).toContain('您已登录：xiaoli');
     expect(wrapper.get('.member-account-note a').attributes('href')).toBe('/web2/');
-    expect(wrapper.get('a.login-back').text()).toContain('已登录账号');
+    expect(wrapper.get('a.login-back').text()).toBe('返回首页');
     expect(wrapper.find('#login-confirmation').exists()).toBe(false);
   });
 

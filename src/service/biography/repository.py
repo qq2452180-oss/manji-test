@@ -1,9 +1,15 @@
 """读写每个用户的传记全文。"""
 
+from datetime import datetime
+
 import psycopg
 from psycopg.rows import dict_row
 
 from ..story.scope import readable_story_sql
+
+
+class BiographyVersionConflict(ValueError):
+    """所编辑的传记已被另一处更新。"""
 
 
 def _chapter_context(story: dict) -> dict | None:
@@ -90,13 +96,23 @@ class BiographyRepository:
             } for story in stories],
         }
 
-    def save(self, user_id: int, body: str) -> dict:
+    def save(self, user_id: int, body: str, expected_updated_time: datetime | None) -> dict:
         if not isinstance(body, str) or not body.strip():
             raise ValueError("传记正文不能为空")
         with self._connect() as connection:
-            return connection.execute(
-                "INSERT INTO biography (user_id, body) VALUES (%s, %s) "
-                "ON CONFLICT (user_id) DO UPDATE SET body = EXCLUDED.body, updated_time = CURRENT_TIMESTAMP "
-                "RETURNING body, updated_time",
-                (user_id, body.strip()),
-            ).fetchone()
+            if expected_updated_time is None:
+                saved = connection.execute(
+                    "INSERT INTO biography (user_id, body) VALUES (%s, %s) "
+                    "ON CONFLICT (user_id) DO NOTHING RETURNING body, updated_time",
+                    (user_id, body.strip()),
+                ).fetchone()
+            else:
+                saved = connection.execute(
+                    "UPDATE biography SET body = %s, "
+                    "updated_time = GREATEST(clock_timestamp(), updated_time + INTERVAL '1 microsecond') "
+                    "WHERE user_id = %s AND updated_time = %s RETURNING body, updated_time",
+                    (body.strip(), user_id, expected_updated_time),
+                ).fetchone()
+            if saved is None:
+                raise BiographyVersionConflict("传记已更新，请查看最新内容后再保存。")
+            return saved

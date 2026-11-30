@@ -4,11 +4,11 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .occupation_topics import parse_occupation_topics
-from .templates import ensure_volumes
+from .templates import decade_titles, ensure_volumes
 
 
 class CatalogSelectionLocked(ValueError):
-    """主人公资料已确认，拒绝更换年代或职业。"""
+    """主人公资料已确认，拒绝更换年代、性别或职业。"""
 
 
 class CatalogRepository:
@@ -24,23 +24,29 @@ class CatalogRepository:
         with self._connect() as connection:
             return self._chapters(connection, None)
 
-    def member_catalog(self, user_id: int, decade: int | None = None, occupation: str | None = None) -> dict:
+    def member_catalog(
+        self, user_id: int, decade: int | None = None, occupation: str | None = None,
+        gender: str | None = None,
+    ) -> dict:
         with self._connect() as connection:
             user = connection.execute(
-                "SELECT birth_decade, occupation, occupation_topic_keys FROM users WHERE id = %s"
+                "SELECT birth_decade, gender, occupation, occupation_topic_keys FROM users WHERE id = %s"
                 + (" FOR UPDATE" if decade is not None else ""), (user_id,),
             ).fetchone()
             if decade is not None:
                 if user["birth_decade"] is not None:
                     if (user["birth_decade"], user["occupation"]) != (decade, occupation):
                         raise CatalogSelectionLocked("出生年代和职业已确认，不能修改模板。")
+                    # 兼容未提供性别的旧客户端重试，不能清空已保存值。
+                    if gender is not None and user["gender"] != gender:
+                        raise CatalogSelectionLocked("主人公资料已确认，不能修改性别。")
                 else:
                     # 锁住账号后再初始化目录，首次并发提交也只能确定一套选择。
                     ensure_volumes(connection, decade)
                     user = connection.execute(
-                        "UPDATE users SET birth_decade = %s, occupation = %s WHERE id = %s "
-                        "RETURNING birth_decade, occupation, occupation_topic_keys",
-                        (decade, occupation, user_id),
+                        "UPDATE users SET birth_decade = %s, occupation = %s, gender = %s WHERE id = %s "
+                        "RETURNING birth_decade, gender, occupation, occupation_topic_keys",
+                        (decade, occupation, gender, user_id),
                     ).fetchone()
             return self._member_catalog(connection, user_id, user)
 
@@ -50,7 +56,7 @@ class CatalogRepository:
     ) -> dict:
         with self._connect() as connection:
             user = connection.execute(
-                "SELECT birth_decade, occupation, occupation_topic_keys FROM users WHERE id = %s FOR UPDATE", (user_id,),
+                "SELECT birth_decade, gender, occupation, occupation_topic_keys FROM users WHERE id = %s FOR UPDATE", (user_id,),
             ).fetchone()
             if user is None or user["birth_decade"] is None:
                 raise ValueError("请先选择出生年代")
@@ -62,7 +68,7 @@ class CatalogRepository:
             ):
                 return catalog
             chapters = catalog["chapters"]
-            additions = parse_occupation_topics(source, chapters)
+            additions = parse_occupation_topics(source, chapters, birth_decade=decade)
             orders = {chapter["id"]: max((topic["sort_order"] for topic in chapter["topics"]), default=0)
                       for chapter in chapters}
             with connection.cursor() as cursor:
@@ -84,7 +90,7 @@ class CatalogRepository:
 
     def _member_catalog(self, connection, user_id: int, user: dict) -> dict:
         decade = user["birth_decade"]
-        catalog = {"birth_decade": decade, "occupation": user["occupation"],
+        catalog = {"birth_decade": decade, "gender": user["gender"], "occupation": user["occupation"],
                    "chapters": self._chapters(connection, decade, user_id) if decade else []}
         if user["occupation"]:
             key = f"{decade}:{user['occupation']}"
@@ -118,6 +124,12 @@ class CatalogRepository:
                     "sort_order": row["topic_sort_order"],
                     **({"section_title": row["section_title"]} if decade else {}),
                 })
+        if decade is not None:
+            titles = decade_titles(decade)
+            for chapter in chapters.values():
+                short_title = titles.get(chapter["volume_title"]) or titles.get(chapter["title"])
+                if short_title:
+                    chapter["decade_title"] = short_title
         return list(chapters.values())
 
     def get_enabled_topic(self, topic_id: int, *, user_id: int | None = None) -> dict | None:

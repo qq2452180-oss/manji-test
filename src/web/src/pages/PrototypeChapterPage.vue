@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import { prototypeChapters } from '../lib/life-map-topics.js';
 import { usePrototypeState } from '../lib/prototype-state.js';
 import { prototypeBiographyUrl, prototypeHomeUrl, prototypeStoryUrl } from '../lib/prototype-topic.js';
@@ -24,7 +25,7 @@ onMounted(() => { document.title = `慢记 · ${chapter?.title || '章节'}`; })
 <template>
   <main class="prototype-library prototype-chapter" data-testid="prototype-chapter-page">
     <header class="prototype-library-back-header">
-      <a class="prototype-library-back" :href="prototypeBiographyUrl()"><span aria-hidden="true">‹</span>返回我的传记</a>
+      <PageBack class="prototype-library-back" :href="prototypeBiographyUrl()">返回我的传记</PageBack>
     </header>
     <template v-if="chapter">
       <header class="prototype-chapter-heading"><h1>{{ chapter.title }}</h1><p class="prototype-row-meta">{{ stories.length }} 篇故事</p></header>

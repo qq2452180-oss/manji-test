@@ -19,11 +19,13 @@ function readSelection() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey));
     if (saved && [50, 60, 70].includes(saved.birthDecade)
-      && (saved.occupation === null || typeof saved.occupation === 'string')) return saved;
+      && (saved.occupation === null || typeof saved.occupation === 'string')
+      && (saved.gender == null || ['male', 'female'].includes(saved.gender))) return { ...saved, gender: saved.gender ?? null };
   } catch (_) { /* The preview also works when browser storage is unavailable. */ }
   return null;
 }
 const selection = ref(readSelection());
+const genderLabel = computed(() => ({ male: '男', female: '女' })[selection.value?.gender] || '');
 const heading = ref(null), dialog = ref(null), preview = ref(null);
 const chapters = computed(() => (catalogs[selection.value?.birthDecade] || []).map(chapter => ({
   ...chapter, core_contents: chapter.topics,
@@ -37,7 +39,7 @@ function persist() {
 }
 async function confirmSelection(value) {
   if (selection.value || ![50, 60, 70].includes(value.birthDecade)) return;
-  selection.value = { birthDecade: value.birthDecade, occupation: value.occupation || null };
+  selection.value = { birthDecade: value.birthDecade, gender: value.gender || null, occupation: value.occupation || null };
   persist();
   await nextTick();
   heading.value?.focus();
@@ -85,7 +87,7 @@ onMounted(() => { document.title = '慢记 · 主页测试'; });
     <section class="prototype-home-intro"><h1 ref="heading" tabindex="-1">{{ selection ? '人生轨迹' : '主人公资料' }}</h1></section>
     <DecadeSelection v-if="!selection" @confirm="confirmSelection" />
     <section v-else aria-label="我的年代话题">
-      <div class="decade-current"><span>主人公：<strong>{{ selection.birthDecade }} 后<span v-if="selection.occupation"> · {{ selection.occupation }}</span></strong></span></div>
+      <div class="decade-current"><span>主人公：<strong>{{ selection.birthDecade }} 后<span v-if="genderLabel"> · {{ genderLabel }}</span><span v-if="selection.occupation"> · {{ selection.occupation }}</span></strong></span></div>
       <p v-if="selection.occupation" class="home-test-note">本页展示年代基础话题，职业补题不在测试页生成。</p>
       <ChapterTopics :chapters="chapters" :initial-chapter-id="currentChapter" @chapter-change="selectChapter" @select="selectTopic" />
     </section>

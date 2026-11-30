@@ -160,7 +160,8 @@ class FakeBiographyRepository:
             "story_life_event_id": None, "story_chapter": None, "life_events": [], "story_index": [],
         }
 
-    def _save(self, user_id, body):
+    def _save(self, user_id, body, expected_updated_time):
+        assert expected_updated_time == self.rows.get(user_id, {}).get("updated_time")
         self.rows[user_id] = {
             "body": body, "updated_time": datetime.now(timezone.utc),
         }

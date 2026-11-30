@@ -20,6 +20,7 @@ from ..service.home import HomeError, HomeService
 from ..service.home.progress import TopicProgressRepository
 from ..service.interview import InterviewError, InterviewService, InterviewMemoryService
 from ..service.interview.repository import InterviewSessionRepository
+from ..service.interview.finishing import BackgroundInterviewFinisher
 from ..service.life_event import LifeEventRepository, LifeEventService
 from ..service.profile import ProfileRepository, ProfileService
 from ..service.media import LocalMediaStorage, MediaRepository, MediaService
@@ -79,12 +80,14 @@ def create_app(
             catalog=app.state.catalog,
             biography_service=biographies,
         )
+        app.state.interview_finisher = BackgroundInterviewFinisher(app.state.interview)
         provider = rtc_provider if rtc_provider is not None else load_rtc_provider()
         # RTC 仅使用进程内存（单实例、单 worker）；消息仍由现有访谈服务保存。
         app.state.rtc = DirectRtcService(provider, app.state.interview) if provider is not None else None
         try:
             yield
         finally:
+            app.state.interview_finisher.close()
             app.state.catalog.close()
             if app.state.rtc is not None:
                 await run_in_threadpool(app.state.rtc.close)

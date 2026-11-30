@@ -40,6 +40,7 @@ describe('Vue reading pages', () => {
     expect(wrapper.find('a[href="./index.html"]').exists()).toBe(false);
     expect(wrapper.find('a[href*="interview.html"]').exists()).toBe(false);
     expect(wrapper.get('.header-back').attributes('href')).toBe('./login.html?trial=1');
+    expect(wrapper.get('.header-back').text()).toBe('返回登录页');
   });
 
   it('withholds member navigation until identity is verified and clears it on hide', async () => {
@@ -69,6 +70,7 @@ describe('Vue reading pages', () => {
     expect(wrapper.get('.story-body').text()).toContain('桂花树');
     expect(wrapper.get('.trial-result').text()).toContain('这是您的第一篇故事');
     expect(wrapper.get('.trial-result a').attributes('href')).toBe('./login.html?trial=1');
+    expect(wrapper.get('.header-back').text()).toBe('返回体验预览');
     expect(navigate).not.toHaveBeenCalled();
   });
 

@@ -1,0 +1,241 @@
+/* Active text interviews only. Entry choices, voice calls and saved pages keep
+   their existing layout and palette. */
+#app > main.prototype-interview.is-text-screen {
+  --prototype-ink:#302c26;
+  --prototype-muted:#756a5e;
+  --prototype-rule:#ded4c8;
+  --connected-text-gutter:24px;
+  display:flex;
+  flex-direction:column;
+  width:min(100%,760px);
+  height:var(--connected-text-height,100dvh);
+  min-height:0;
+  padding:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+  background:#f8f3ea;
+  color:var(--prototype-ink);
+}
+
+.is-text-screen .prototype-interview-header {
+  flex:none;
+  min-height:60px;
+  gap:12px;
+  padding:calc(8px + env(safe-area-inset-top)) var(--connected-text-gutter) 0;
+}
+.is-text-screen .prototype-interview-back {
+  color:var(--prototype-ink);
+}
+.is-text-screen .prototype-interview-label {
+  font-size:calc(15px * var(--manji-text-scale,1));
+  line-height:1.5;
+}
+.is-text-screen .connected-text-topic {
+  flex:none;
+  min-width:0;
+  padding:8px var(--connected-text-gutter) 18px;
+  border-bottom:1px solid var(--prototype-rule);
+}
+.is-text-screen .connected-text-topic h1 {
+  margin:0;
+  font-size:calc(24px * var(--manji-text-scale,1));
+  font-weight:600;
+  line-height:1.4;
+  overflow-wrap:anywhere;
+}
+.is-text-screen .connected-text-target {
+  margin:8px 0 0;
+  color:var(--prototype-muted);
+  font-size:calc(16px * var(--manji-text-scale,1));
+  line-height:1.6;
+  overflow-wrap:anywhere;
+}
+.is-text-screen .connected-text-messages {
+  flex:1 1 auto;
+  min-height:120px;
+  min-width:0;
+  padding:22px var(--connected-text-gutter) 24px;
+  overflow:auto;
+  overscroll-behavior:contain;
+  overflow-anchor:none;
+  scrollbar-gutter:stable;
+}
+.is-text-screen .connected-text-message {
+  width:91%;
+  max-width:580px;
+  min-width:0;
+  margin:0 0 20px;
+}
+.is-text-screen .connected-text-message:last-child { margin-bottom:0; }
+.is-text-screen .connected-text-message.is-user { margin-left:auto; }
+.is-text-screen .connected-text-sender {
+  display:block;
+  margin:0 0 7px 2px;
+  font-size:calc(16px * var(--manji-text-scale,1));
+  font-weight:500;
+  line-height:1.4;
+}
+.is-text-screen .is-user .connected-text-sender {
+  margin-right:2px;
+  color:var(--prototype-muted);
+  text-align:right;
+}
+.is-text-screen .connected-text-bubble {
+  min-width:0;
+  padding:14px 16px;
+  border-radius:4px 18px 18px 18px;
+  background:#fffdf9;
+  color:var(--prototype-ink);
+  font-size:calc(20px * var(--manji-text-scale,1));
+  line-height:1.65;
+  overflow-wrap:anywhere;
+}
+.is-text-screen .connected-text-bubble p { margin:0; white-space:pre-wrap; }
+.is-text-screen .connected-text-bubble > * + * { margin-top:10px; }
+.is-text-screen .is-user .connected-text-bubble {
+  border-radius:18px 4px 18px 18px;
+  background:#f9e4d3;
+}
+.is-text-screen .connected-text-saved {
+  display:block;
+  margin:6px 0 0;
+  color:var(--prototype-muted);
+  text-align:right;
+  font-size:calc(14px * var(--manji-text-scale,1));
+  line-height:1.4;
+}
+.is-text-screen .connected-text-composer {
+  flex:none;
+  min-width:0;
+  width:100%;
+  padding:16px var(--connected-text-gutter) calc(18px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--prototype-rule);
+  background:#fffdf9;
+}
+.is-text-screen .connected-text-composer label {
+  display:block;
+  margin:0 0 10px;
+  font-size:calc(18px * var(--manji-text-scale,1));
+  font-weight:500;
+  line-height:1.5;
+}
+.is-text-screen .connected-text-composer textarea {
+  display:block;
+  width:100%;
+  min-width:0;
+  min-height:98px;
+  max-height:180px;
+  margin:0;
+  padding:12px 14px;
+  border:1px solid var(--prototype-rule);
+  border-radius:12px;
+  background:#f8f3ea;
+  color:var(--prototype-ink);
+  font:inherit;
+  font-size:calc(20px * var(--manji-text-scale,1));
+  line-height:1.6;
+  resize:vertical;
+}
+.is-text-screen .connected-text-composer textarea::placeholder { color:var(--prototype-muted); opacity:1; }
+.is-text-screen .connected-text-composer textarea:focus-visible { outline:2px solid #c74708; outline-offset:2px; }
+.is-text-screen .connected-text-composer textarea:disabled { opacity:1; color:var(--prototype-muted); }
+.is-text-screen .connected-text-send {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  width:100%;
+  min-height:54px;
+  margin-top:12px;
+  padding:12px;
+  border:0;
+  border-radius:12px;
+  background:#c74708;
+  color:#fff;
+  font-size:calc(20px * var(--manji-text-scale,1));
+  font-weight:500;
+  line-height:1.5;
+}
+.is-text-screen .connected-text-send:hover:not(:disabled) { background:#b84007; }
+.is-text-screen .connected-text-send:active:not(:disabled) { background:#a73806; }
+.is-text-screen .connected-text-secondary {
+  display:grid;
+  grid-template-columns:1fr 1.3fr;
+  gap:12px;
+  margin-top:14px;
+}
+.is-text-screen :is(.connected-text-upload,.connected-text-finish,.connected-text-retry,.connected-text-latest) {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  min-width:0;
+  min-height:48px;
+  padding:9px 10px;
+  border:1px solid var(--prototype-rule);
+  border-radius:10px;
+  background:#fffdf9;
+  color:var(--prototype-ink);
+  font-size:calc(17px * var(--manji-text-scale,1));
+  line-height:1.5;
+  text-align:center;
+  overflow-wrap:anywhere;
+}
+.is-text-screen .connected-text-finish { border-color:#b84007; color:#b84007; }
+.is-text-screen :is(.connected-text-upload,.connected-text-finish,.connected-text-retry,.connected-text-latest):hover:not(:disabled) { background:#f3e7d8; }
+.is-text-screen :is(.connected-text-send,.connected-text-upload,.connected-text-finish,.connected-text-retry):disabled {
+  border-color:transparent;
+  background:#e3dcd2;
+  color:#665d54;
+  opacity:1;
+}
+.is-text-screen :is(.connected-text-send,.connected-text-upload,.connected-text-finish,.connected-text-retry,.connected-text-latest) svg {
+  flex:none;
+  width:22px;
+  height:22px;
+}
+.is-text-screen .connected-text-retry { width:100%; margin-top:10px; }
+.is-text-screen .connected-text-latest {
+  flex:none;
+  align-self:center;
+  margin:0 var(--connected-text-gutter) 10px;
+  border-color:#b84007;
+  color:#b84007;
+}
+.is-text-screen :is(.connected-text-error,.connected-text-status) {
+  margin:10px 0 0;
+  font-size:calc(16px * var(--manji-text-scale,1));
+  line-height:1.6;
+  overflow-wrap:anywhere;
+}
+.is-text-screen .connected-text-status { color:var(--prototype-muted); }
+.is-text-screen .connected-text-error { color:#a73324; }
+.is-text-screen .connected-text-error a { text-decoration:underline; text-underline-offset:3px; }
+
+/* Keep every action reachable when a keyboard or enlarged text reduces space. */
+.is-text-screen.is-text-compact .prototype-interview-header { min-height:44px; padding-top:0; }
+.is-text-screen.is-text-compact .connected-text-topic { padding-top:2px; padding-bottom:8px; }
+.is-text-screen.is-text-compact .connected-text-topic h1 { font-size:calc(21px * var(--manji-text-scale,1)); }
+.is-text-screen.is-text-compact .connected-text-messages { padding-top:12px; padding-bottom:12px; }
+.is-text-screen.is-text-compact .connected-text-composer { padding-top:10px; padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
+.is-text-screen.is-text-compact .connected-text-composer textarea { height:84px; min-height:76px; max-height:120px; }
+.is-text-screen.is-text-compact .connected-text-composer label { margin-bottom:6px; }
+.is-text-screen.is-text-compact .connected-text-secondary { margin-top:8px; }
+.is-text-screen.is-text-compact .connected-text-send { margin-top:8px; }
+
+@media (max-width:380px) {
+  #app > main.prototype-interview.is-text-screen { --connected-text-gutter:16px; }
+  .is-text-screen .prototype-interview-header { gap:8px; }
+  .is-text-screen .connected-text-message { width:94%; }
+  .is-text-screen .connected-text-bubble { padding:12px 14px; }
+  .is-text-screen .connected-text-secondary { gap:8px; }
+  .is-text-screen :is(.connected-text-upload,.connected-text-finish) { padding-left:6px; padding-right:6px; gap:5px; }
+}
+
+@media (max-height:620px) {
+  .is-text-screen .prototype-interview-header { min-height:44px; }
+  .is-text-screen .connected-text-topic { padding-top:2px; padding-bottom:8px; }
+  .is-text-screen .connected-text-composer { padding-top:10px; padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
+  .is-text-screen .connected-text-composer textarea { height:84px; min-height:76px; max-height:120px; }
+  .is-text-screen .connected-text-secondary,.is-text-screen .connected-text-send { margin-top:8px; }
+}

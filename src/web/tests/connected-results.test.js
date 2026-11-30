@@ -179,13 +179,13 @@ describe('connected organizing', () => {
 });
 
 describe('connected story', () => {
-  it('reads a global story and its transcript without constructing a chapter link', async () => {
+  it('reads a global story without transcript or chapter links', async () => {
     api.getStory.mockResolvedValue({ story_id: '81', title: '聊起旧日生活', body: '一段已保存的回忆。',
       chapter_id: null, selected_topic: null, source_session_id: '41', source_sessions: [{ session_id: '41' }] });
     const page = story(); await flushPromises();
     expect(page.text()).toContain('一段已保存的回忆。');
     expect(page.get('.prototype-story-back').attributes('href')).toBe('./index.html');
-    expect(page.get('[data-testid="story-answers"]').attributes('href')).toBe('./history.html?session_id=41');
+    expect(page.find('[data-testid="story-answers"]').exists()).toBe(false);
     expect(page.find('a[href*="chapter_id="]').exists()).toBe(false);
   });
 
@@ -196,7 +196,7 @@ describe('connected story', () => {
     expect(page.text()).toContain('第一段。');
     expect(page.find('[data-testid="continue-topic"]').exists()).toBe(false);
     expect(page.get('[data-testid="select-story-topic"]').attributes('href')).toBe('./index.html?chapter_id=3');
-    expect(page.get('[data-testid="story-answers"]').attributes('href')).toBe('./history.html?session_id=41');
+    expect(page.find('[data-testid="story-answers"]').exists()).toBe(false);
   });
 
   it('does not create another identity to read an existing story without credentials', async () => {
@@ -209,17 +209,17 @@ describe('connected story', () => {
     expect(location.search).toContain('story_id=81');
   });
 
-  it('renders real paragraphs without sample images and links the server source and selected topic', async () => {
+  it('renders real paragraphs and keeps supplementation without transcript links', async () => {
     const page = story(); await flushPromises();
     expect(api.getStory).toHaveBeenCalledExactlyOnceWith('81');
     expect(api.getInterview).not.toHaveBeenCalled();
     expect(page.get('h1').text()).toBe('木工师傅');
     expect(page.findAll('[data-testid="story-paragraph"]').map(item => item.text())).toEqual(['第一段。', '第二段。']);
     expect(page.find('img').exists()).toBe(false);
-    expect(page.get('[data-testid="story-answers"]').attributes('href')).toBe('./history.html?session_id=41');
+    expect(page.find('[data-testid="story-answers"]').exists()).toBe(false);
     expect(page.get('[data-testid="continue-topic"]').attributes('href')).toBe('./interview.html?topic_id=12&chapter_id=3&story_id=81');
     expect(page.get('[data-testid="continue-topic"]').text()).toContain('继续补充');
-    expect(page.get('[data-testid="story-answers"]').text()).toBe('查看讲述记录');
+    expect(page.find('a[href*="history.html"]').exists()).toBe(false);
   });
 
   it('respects an explicitly empty source list instead of linking an unavailable original source', async () => {
@@ -234,22 +234,22 @@ describe('connected story', () => {
     api.getInterview.mockRejectedValue(new Error('访谈暂不可用'));
     const page = story(); await flushPromises();
     expect(page.text()).toContain('第一段。');
-    expect(page.find('[data-testid="story-answers"]').exists()).toBe(true);
+    expect(page.find('[data-testid="story-answers"]').exists()).toBe(false);
     expect(page.find('[data-testid="continue-topic"]').exists()).toBe(true);
     expect(api.getInterview).not.toHaveBeenCalled();
   });
 
   it.each([
     ['in_progress', './interview.html?topic_id=12&chapter_id=3&session_id=42&story_id=81', '继续补充'],
-    ['organizing', './organizing.html?session_id=42&story_id=81', '继续整理补充'],
-  ])('resumes a saved %s supplement and retains all source transcripts', async (status, href, label) => {
+    ['organizing', './index.html?finish_session_id=42&story_id=81', '继续整理补充'],
+  ])('resumes a saved %s supplement without numbered transcript links', async (status, href, label) => {
     api.getStory.mockResolvedValue({ story_id: '81', title: '木工师傅', body: '第一段。', selected_topic: topic,
       active_supplement: { session_id: '42', status }, source_sessions: [{ session_id: '41' }, { session_id: '40' }] });
     const page = story(); await flushPromises();
     expect(page.get('[data-testid="continue-topic"]').attributes('href')).toBe(href);
     expect(page.get('[data-testid="continue-topic"]').text()).toContain(label);
-    expect(page.findAll('[data-testid="story-answers"]').map(link => link.attributes('href')))
-      .toEqual(['./history.html?session_id=41', './history.html?session_id=40']);
+    expect(page.findAll('[data-testid="story-answers"]')).toHaveLength(0);
+    expect(page.text()).not.toContain('次讲述问答');
   });
 
   it('continues pending post-processing while leaving the saved story readable', async () => {
@@ -257,7 +257,7 @@ describe('connected story', () => {
       selected_topic: topic, pending_processing: { session_id: '41' } });
     const page = story(); await flushPromises();
     expect(page.text()).toContain('已保存的正文。');
-    expect(page.get('[data-testid="continue-topic"]').attributes('href')).toBe('./organizing.html?session_id=41&story_id=81');
+    expect(page.get('[data-testid="continue-topic"]').attributes('href')).toBe('./index.html?finish_session_id=41&story_id=81');
     expect(page.get('[data-testid="continue-topic"]').text()).toContain('继续整理');
   });
 

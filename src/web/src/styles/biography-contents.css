@@ -1,0 +1,171 @@
+.prototype-biography {
+  --biography-bar-height:calc(54px * var(--manji-text-scale,1) + env(safe-area-inset-top));
+  --biography-heading-offset:calc(var(--biography-bar-height) + 14px);
+}
+.prototype-biography .biography-contents-bar {
+  position:sticky;
+  top:0;
+  z-index:2;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  min-height:var(--biography-bar-height);
+  margin-top:16px;
+  padding-top:env(safe-area-inset-top);
+  background:var(--prototype-paper);
+}
+.biography-contents-bar + .prototype-draft-label {
+  padding-bottom:12px;
+  border-bottom:1px solid var(--prototype-rule);
+}
+.biography-contents-trigger,.biography-contents-close,.biography-contents-expand {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  flex:none;
+  min-width:44px;
+  min-height:44px;
+  padding:4px 8px;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  color:var(--prototype-ink);
+}
+.biography-contents-trigger {
+  margin-left:auto;
+  font-size:calc(16px * var(--manji-text-scale,1));
+}
+.biography-contents-close { color:#b42318; }
+.biography-contents-trigger svg,.biography-contents-expand svg,.biography-contents-close svg {
+  width:1.1em;
+  height:1.1em;
+}
+
+.prototype-biography-draft :is(.biography-chapter-heading,.biography-section-heading) {
+  margin:32px 0 14px;
+  scroll-margin-top:var(--biography-heading-offset);
+  overflow-wrap:anywhere;
+}
+.prototype-biography-draft .biography-section-heading {
+  margin-top:24px;
+  font-size:calc(18px * var(--manji-text-scale,1));
+  font-weight:600;
+}
+.biography-last-passage {
+  display:flow-root;
+  min-height:calc(100dvh - var(--biography-heading-offset) - 108px - env(safe-area-inset-bottom));
+  margin-top:32px;
+}
+.prototype-biography-draft > :first-child,.biography-last-passage > :first-child { margin-top:0; }
+
+.biography-chapter-bar,.biography-edit-actions,.biography-edit-title {
+  display:flex;
+  align-items:center;
+  gap:8px 12px;
+}
+.biography-chapter-bar {
+  flex-wrap:wrap;
+  justify-content:space-between;
+  margin:32px 0 14px;
+}
+.prototype-biography-draft > :first-child > .biography-chapter-bar,
+.biography-last-passage > .biography-chapter-bar { margin-top:0; }
+.prototype-biography-draft .biography-chapter-bar h2 { margin:0; }
+.biography-edit-button {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  min-height:44px;
+  padding:6px 12px;
+  border:1px solid var(--prototype-rule);
+  border-radius:8px;
+  background:transparent;
+  color:var(--prototype-ink);
+  font-size:calc(16px * var(--manji-text-scale,1));
+  scroll-margin-top:var(--biography-heading-offset);
+}
+.biography-edit-form,.biography-edit-form label { display:grid; gap:6px; }
+.biography-edit-form { gap:16px; margin-bottom:22px; }
+.biography-edit-form :is(input,textarea) {
+  min-width:0;
+  width:100%;
+  padding:10px 12px;
+  border:1px solid var(--prototype-muted);
+  border-radius:8px;
+  background:var(--color-surface);
+  color:var(--prototype-ink);
+  font-size:calc(17px * var(--manji-text-scale,1));
+  line-height:1.7;
+}
+.biography-edit-form textarea { resize:vertical; }
+.biography-edit-actions { justify-content:flex-end; }
+.biography-edit-actions .prototype-library-button { background:var(--prototype-ink); color:var(--prototype-paper); }
+.biography-edit-actions button:disabled { opacity:.55; }
+
+html:has(.biography-contents-dialog[open]) { overflow:hidden; }
+.biography-contents-dialog {
+  position:fixed;
+  inset:0;
+  width:min(calc(100% - 40px),580px);
+  max-width:100%;
+  max-height:none;
+  margin:auto;
+  padding:0;
+  overflow:hidden;
+  border:1px solid var(--prototype-rule);
+  border-radius:18px;
+  background:var(--prototype-paper);
+  color:var(--prototype-ink);
+}
+.biography-contents-dialog::backdrop { background:rgba(53,43,34,.30); }
+.biography-contents-panel {
+  display:flex;
+  flex-direction:column;
+  max-height:78dvh;
+  padding:12px 18px calc(14px + env(safe-area-inset-bottom));
+}
+.biography-contents-header,.biography-contents-row {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+}
+.biography-contents-header { padding:0 2px 8px 10px; }
+.biography-contents-list {
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+.biography-contents-group + .biography-contents-group { border-top:1px solid var(--prototype-rule); }
+.biography-contents-link {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  width:100%;
+  min-width:0;
+  min-height:50px;
+  padding:10px;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  color:var(--prototype-ink);
+  font-size:calc(17px * var(--manji-text-scale,1));
+  line-height:1.55;
+  text-align:left;
+  overflow-wrap:anywhere;
+}
+.biography-contents-link[aria-current="location"] { background:var(--prototype-action); font-weight:600; }
+.biography-contents-mark { flex:none; font-size:calc(13px * var(--manji-text-scale,1)); }
+.biography-contents-sections { margin-left:16px; padding-left:8px; border-left:1px solid var(--prototype-rule); }
+.biography-contents-sections .biography-contents-link { font-size:calc(15px * var(--manji-text-scale,1)); }
+.biography-contents-dialog button:focus-visible { outline-offset:-2px; }
+@media (hover:hover) {
+  .biography-contents-trigger:hover,.biography-contents-dialog button:hover { background:var(--prototype-action); }
+}
+@media (max-width:759px) {
+  .biography-contents-dialog { width:100%; margin:auto auto 0; border-radius:18px 18px 0 0; }
+}

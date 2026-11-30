@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import * as workflow from '../lib/workflow-api.js';
 import { getAuthToken } from '../lib/api.js';
 import { biographyUrl, homeUrl, interviewUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
@@ -94,7 +95,10 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="prototype-organizing" data-testid="connected-organizing-page">
-    <header class="prototype-organizing-header"><a :href="backUrl"><span aria-hidden="true">‹</span> {{ returnStoryId ? '返回故事' : '返回人生轨迹' }}</a><span>整理讲述</span></header>
+    <header class="prototype-organizing-header">
+      <PageBack :href="backUrl">{{ returnStoryId ? '返回故事' : '返回人生轨迹' }}</PageBack>
+      <span>整理讲述</span>
+    </header>
     <section v-if="visible" class="prototype-organizing-content" aria-live="polite">
       <p v-if="topic" class="prototype-organizing-fragment">{{ topic.title }}</p>
       <template v-if="phase === 'loading' || phase === 'working'">

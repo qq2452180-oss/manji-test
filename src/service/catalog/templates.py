@@ -1,3 +1,4 @@
+from functools import cache
 from pathlib import Path
 
 import yaml
@@ -22,6 +23,16 @@ def read_volumes(decade: int) -> list[dict]:
     return parse_volumes((DATA_DIRECTORY / f"{decade}.md").read_text(encoding="utf-8"))
 
 
+@cache
+def decade_titles(decade: int) -> dict[str, str]:
+    """以本代模板中的文学卷名、阶段名和旧章名查找简短卷名。"""
+    return {
+        alias: volume["decade"]
+        for volume in read_volumes(decade)
+        for alias in (volume["volume_title"], volume["title"], volume["decade"])
+    }
+
+
 def ensure_volumes(connection, decade: int) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(10450, %s)", (decade,))
     if connection.execute("SELECT 1 FROM chapter WHERE birth_decade = %s LIMIT 1", (decade,)).fetchone():
@@ -30,7 +41,7 @@ def ensure_volumes(connection, decade: int) -> None:
         for index, volume in enumerate(read_volumes(decade), 1):
             chapter = cursor.execute(
                 "INSERT INTO chapter (birth_decade, title, volume_title, sort_order) VALUES (%s, %s, %s, %s) RETURNING id",
-                (decade, volume["decade"], volume["volume_title"], index),
+                (decade, volume["title"], volume["volume_title"], index),
             ).fetchone()
             topics = [(section["section"], topic["title"], topic["description"])
                       for section in volume["sections"] for topic in section["topics"]]

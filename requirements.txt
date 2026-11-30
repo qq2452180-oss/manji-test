@@ -4,7 +4,7 @@
 # Includes recursive runtime dependencies and psycopg binary extra.
 # Excludes development/test/doc extras and optional uvicorn standard extras.
 # Install platform-compatible Linux wheels; do not copy macOS site-packages.
-# Direct runtime roots: fastapi, uvicorn, python-dotenv, python-multipart, psycopg[binary], pydantic, pillow, argon2-cffi, langchain-core, langchain-openai, langgraph, openai, httpx, starlette, tls-sig-api-v2, tencentcloud-sdk-python-trtc, tencentcloud-sdk-python-sms, tencentcloud-sdk-python-common
+# Direct runtime roots: fastapi, uvicorn, python-dotenv, python-multipart, psycopg[binary], pydantic, pillow, pillow-heif, argon2-cffi, langchain-core, langchain-openai, langgraph, openai, httpx, starlette, tls-sig-api-v2, tencentcloud-sdk-python-trtc, tencentcloud-sdk-python-sms, tencentcloud-sdk-python-common
 
 annotated-types==0.7.0
 anyio==4.14.1
@@ -38,6 +38,7 @@ orjson==3.11.9
 ormsgpack==1.12.2
 packaging==26.0
 pillow==12.3.0
+pillow-heif==1.8.1
 psycopg[binary]==3.2.9
 psycopg-binary==3.2.9
 pycparser==3.0

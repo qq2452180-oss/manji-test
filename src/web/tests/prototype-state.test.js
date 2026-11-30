@@ -299,8 +299,9 @@ describe('isolated prototype state', () => {
 
   it('routes source back links only to prototype pages and handles corrupt local demo state', () => {
     const context = { chapterId: 'origins', contentId: 'hometown', storyId: seeds.find(item => item.id === 'demo-hometown-lane').id };
-    expect(prototypeBackLink('?from=chapter', context).href).toBe('./chapter.html?prototype=1&chapter_id=origins');
-    expect(prototypeBackLink('?from=biography', context).href).toBe('./biography.html?prototype=1');
+    expect(prototypeBackLink('?from=chapter', context)).toEqual({ href: './chapter.html?prototype=1&chapter_id=origins', label: '返回章节' });
+    expect(prototypeBackLink('?from=chapter')).toEqual({ href: './biography.html?prototype=1', label: '返回我的传记' });
+    expect(prototypeBackLink('?from=biography', context)).toEqual({ href: './biography.html?prototype=1', label: '返回我的传记' });
     expect(prototypeBackLink('?from=history&session_id=demo-id', context).href).toBe('./history.html?prototype=1&session_id=demo-id');
     expect(prototypeBackLink('?back=story&from=chapter', context).href).toBe(prototypeStoryUrl('origins', 'hometown', { storyId: seeds.find(item => item.id === 'demo-hometown-lane').id, from: 'chapter' }));
     expect(prototypeBackLink('?from=https://invalid.example', context).href).toBe('./index.html?prototype=1&chapter_id=origins');

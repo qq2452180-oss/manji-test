@@ -1,0 +1,119 @@
+/* Approved button colors, limited to the connected interview and setup pages.
+   Keep the shared prototype palette and all control dimensions unchanged. */
+#app [data-testid="connected-interview-page"] .connected-interview-choice-button:not(.is-text-entry),
+#app [data-testid="connected-interview-page"] .prototype-interview-action:not(.is-text-entry),
+#app [data-testid="connected-interview-page"] [data-testid="send-answer"],
+#app [data-testid="connected-interview-page"] .prototype-interview-secondary[data-testid="finish-interview"],
+#app [data-testid="call-summary"] [data-testid="generate-biography"],
+#app [data-testid="connected-home-page"] .decade-confirm,
+#app [data-testid="connected-login-page"] .account-form:has(#login-phone) .account-submit {
+  --connected-button-background: #c74708;
+  --connected-button-hover: #b84007;
+  --connected-button-active: #a73806;
+  --connected-button-color: #ffffff;
+  --connected-button-outline: none;
+}
+
+#app [data-testid="connected-interview-page"] .connected-interview-choice-button.is-text-entry,
+#app [data-testid="connected-interview-page"] .connected-interview-entry-actions .is-text-entry,
+#app [data-testid="connected-interview-page"] .prototype-interview-secondary:not([data-testid="send-answer"]):not([data-testid="finish-interview"]),
+#app [data-testid="connected-interview-page"] .connected-call-text,
+#app [data-testid="call-summary"] [data-testid="chat-later"],
+#app [data-testid="connected-login-page"] .account-form:has(#login-phone) .send-code {
+  --connected-button-background: #f8f3ea;
+  --connected-button-hover: #f3e7d8;
+  --connected-button-active: #f3e7d8;
+  --connected-button-color: #b84007;
+  --connected-button-outline: inset 0 0 0 2px #b84007;
+}
+
+#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text),
+#app [data-testid="call-summary"] .connected-call-summary-actions button,
+#app [data-testid="connected-home-page"] .decade-confirm,
+#app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code) {
+  background: var(--connected-button-background);
+  color: var(--connected-button-color);
+  border-color: transparent;
+  box-shadow: var(--connected-button-outline);
+  outline-color: #c74708;
+  opacity: 1;
+}
+
+#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text):hover:not(:disabled),
+#app [data-testid="call-summary"] .connected-call-summary-actions button:hover:not(:disabled),
+#app [data-testid="connected-home-page"] .decade-confirm:hover:not(:disabled),
+#app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code):hover:not(:disabled) {
+  background: var(--connected-button-hover);
+  border-color: transparent;
+}
+
+#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text):active:not(:disabled),
+#app [data-testid="call-summary"] .connected-call-summary-actions button:active:not(:disabled),
+#app [data-testid="connected-home-page"] .decade-confirm:active:not(:disabled),
+#app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code):active:not(:disabled) {
+  background: var(--connected-button-active);
+}
+
+#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text):disabled,
+#app [data-testid="call-summary"] .connected-call-summary-actions button:disabled,
+#app [data-testid="connected-home-page"] .decade-confirm:disabled,
+#app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code):disabled {
+  background: #e3dcd2;
+  color: #665d54;
+  border-color: transparent;
+  box-shadow: none;
+  opacity: 1;
+}
+
+/* Color only the circular surfaces; leave the control labels and geometry intact. */
+#app [data-testid="connected-interview-page"] .is-pause .connected-call-button {
+  background: #c74708;
+  color: #ffffff;
+}
+
+#app [data-testid="connected-interview-page"] .is-pause:hover:not(:disabled) .connected-call-button {
+  background: #b84007;
+}
+
+#app [data-testid="connected-interview-page"] .is-pause:active:not(:disabled) .connected-call-button {
+  background: #a73806;
+}
+
+#app [data-testid="connected-interview-page"] .is-end .connected-call-button {
+  background: #d92d20;
+  color: #ffffff;
+}
+
+#app [data-testid="connected-interview-page"] .is-end:hover:not(:disabled) .connected-call-button {
+  background: #c9261b;
+}
+
+#app [data-testid="connected-interview-page"] .is-end:active:not(:disabled) .connected-call-button {
+  background: #b42318;
+}
+
+#app [data-testid="connected-interview-page"] .connected-call-control:disabled {
+  color: #665d54;
+  opacity: 1;
+}
+
+#app [data-testid="connected-interview-page"] .connected-call-control:disabled .connected-call-button {
+  background: #e3dcd2;
+  color: #665d54;
+}
+
+/* Selected profile options use the approved orange border and pale orange fill. */
+#app [data-testid="connected-home-page"] :is(.decade-option, .gender-option).chosen {
+  background: #fff0e5;
+  color: #a73806;
+  border-color: #c74708;
+  box-shadow: inset 0 0 0 1px #c74708;
+}
+
+#app [data-testid="connected-home-page"] :is(.decade-option, .gender-option) input {
+  accent-color: #c74708;
+}
+
+#app [data-testid="connected-home-page"] :is(.decade-option, .gender-option):has(input:focus-visible) {
+  outline-color: #c74708;
+}

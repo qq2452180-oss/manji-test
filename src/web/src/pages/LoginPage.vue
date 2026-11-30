@@ -1,7 +1,9 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import * as api from '../lib/api.js';
 import { loginAccounts, safeNext } from '../lib/login-helpers.js';
+import { pageBackLabel } from '../lib/page-back.js';
 import { navigate } from '../lib/navigation.js';
 import { usePageLifecycle } from '../composables/page.js';
 import { finishFirstVisit, firstVisitReturnUrl } from '../lib/first-visit.js';
@@ -24,7 +26,7 @@ const token = ref(''), accounts = ref([]), account = ref('0'), fileStatus = ref(
 let fileVersion = 0, attempt = 0, identityVersion = 0, alive = true, ownerToken = '';
 const disabled = computed(() => busy.value || identity.value === 'checking' || identity.value === 'error');
 const returning = computed(() => staticPreview ? './index.html' : guest.value ? './biography.html' : identity.value === 'member' ? next : firstVisitReturnUrl());
-const returnLabel = computed(() => staticPreview ? '返回人生轨迹' : guest.value ? '返回体验预览' : identity.value === 'member' ? '返回已登录账号' : '返回欢迎页');
+const returnLabel = computed(() => staticPreview ? '返回人生轨迹' : guest.value ? '返回体验预览' : pageBackLabel(returning.value));
 
 function stopCountdown() { if (timer !== null) clearInterval(timer); timer = null; }
 function syncCountdown() {
@@ -152,8 +154,8 @@ usePageLifecycle({
 <template>
   <main class="page-body login-page account-login-page phone-login-page">
     <div class="login-topline">
-    <span v-if="busy || identity === 'checking'" class="login-back" aria-disabled="true">‹ 正在确认，请稍候</span>
-    <a v-else-if="returning && identity !== 'error'" class="login-back" :href="returning">‹ {{ returnLabel }}</a>
+    <span v-if="busy || identity === 'checking'" class="login-return-status" aria-disabled="true">正在确认，请稍候</span>
+    <PageBack v-else-if="returning && identity !== 'error'" class="login-back" :href="returning">{{ returnLabel }}</PageBack>
     <span v-else aria-hidden="true"></span>
     </div>
     <section class="login-brand"><div class="brand-mark" aria-hidden="true">慢</div><h1 class="brand-title">慢记</h1><p class="brand-caption">把值得记住的，慢慢讲下来。</p></section>

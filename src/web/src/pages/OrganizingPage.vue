@@ -28,7 +28,8 @@ onMounted(() => { if (document.hidden) controller.setVisible(false); else void c
 </script>
 
 <template>
-  <PageHeader :title="reader?.is_guest ? '体验结果' : '整理讲述'" :back="entryPage" :home="entryPage" />
+  <PageHeader :title="reader?.is_guest ? '体验结果' : '整理讲述'" :back="entryPage"
+    :back-label="reader?.is_guest ? '返回体验预览' : undefined" :home="entryPage" />
   <main class="organizing-page" aria-live="polite">
     <section v-if="phase === 'working'" class="status-block" data-phase="working"><h1 class="page-title">正在整理这段讲述</h1><p class="subline">整理好后可以在这里查看</p><div class="progress" aria-hidden="true"><div class="progress-bar"></div></div><p class="status-detail">{{ view.message }}</p><button class="primary-action" disabled>查看整理结果</button><button v-if="view.phase === 'working'" class="small-action" :disabled="view.busy" @click="controller.refresh()">刷新进度</button><a class="quiet-action" :href="'./' + entryPage">{{ entryLabel }}</a></section>
     <section v-else-if="phase === 'done'" class="status-block" data-phase="done"><div class="done-mark">✓</div><h1 class="page-title">整理好了</h1><p class="subline">{{ view.title }}</p><p v-if="view.message" class="status-detail">{{ view.message }}</p><a class="primary-action" :href="`./story.html?id=${encodeURIComponent(view.storyId)}`">看看这次写的</a><a class="quiet-action" :href="'./' + entryPage">{{ entryLabel }}</a></section>

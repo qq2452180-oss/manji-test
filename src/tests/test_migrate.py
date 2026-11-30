@@ -42,6 +42,8 @@ SCHEMA_FILES = (
     "content/0014_decade_catalog.sql",
     "content/0015_occupation_topics.sql",
     "content/0016_occupation_selection.sql",
+    "account/0017_gender_selection.sql",
+    "content/0018_chapter_stage_titles.sql",
 )
 BUSINESS_TABLES = {
     "users", "interview_sessions", "media", "user_profiles", "life_events", "chapter", "story", "topic", "story_revisions", "biography", "rtc_calls",
@@ -85,7 +87,7 @@ def context_message(identifier, *, source=None):
 
 def test_schema_files_are_complete_ordered_and_keep_relative_category_paths():
     schema = load_migrations()
-    assert [item.version for item in schema] == [f"{number:04d}" for number in range(1, 17)]
+    assert [item.version for item in schema] == [f"{number:04d}" for number in range(1, len(SCHEMA_FILES) + 1)]
     assert tuple(item.filename for item in schema) == SCHEMA_FILES
     assert "CREATE FUNCTION interview_context_ids_valid" in schema[1].sql
     assert "interview_sessions_context_ids_check" in schema[1].sql
@@ -554,11 +556,11 @@ def test_catalog_upgrade_from_0013_preserves_existing_rows_and_plan_does_not_wri
         ledger = connection.execute("SELECT * FROM src_schema_migrations ORDER BY version").fetchall()
         with connection.transaction():
             connection.execute("SET TRANSACTION READ ONLY")
-            assert plan_migrations(connection) == ["0014", "0015", "0016"]
+            assert plan_migrations(connection) == current_versions()[13:]
         assert connection.execute("SELECT * FROM src_schema_migrations ORDER BY version").fetchall() == ledger
         assert connection.execute("SELECT * FROM chapter").fetchall() == [chapter]
         assert connection.execute("SELECT * FROM topic").fetchall() == [topic]
-        assert apply_migrations(connection) == ["0014", "0015", "0016"]
+        assert apply_migrations(connection) == current_versions()[13:]
         assert connection.execute(
             "SELECT id,title,sort_order,is_enabled FROM chapter",
         ).fetchall() == [chapter]
@@ -577,11 +579,75 @@ def test_catalog_upgrade_from_0013_preserves_existing_rows_and_plan_does_not_wri
         check_schema(connection)
 
 
+def test_gender_upgrade_preserves_existing_profiles_and_rejects_invalid_values(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        with connection.transaction():
+            connection.execute(
+                "CREATE TABLE src_schema_migrations (version TEXT PRIMARY KEY, filename TEXT NOT NULL, "
+                "checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+            )
+            for migration in load_migrations()[:16]:
+                connection.execute(migration.sql, prepare=False)
+                connection.execute(
+                    "INSERT INTO src_schema_migrations(version, filename, checksum) VALUES (%s, %s, %s)",
+                    (migration.version, migration.filename, migration.checksum),
+                )
+            owner = connection.execute(
+                "INSERT INTO users(username,password,birth_decade,occupation,occupation_topic_keys) "
+                "VALUES ('gender-upgrade','hash',60,'教师',ARRAY['60:教师']) RETURNING id",
+            ).fetchone()[0]
+        before = connection.execute("SELECT * FROM users WHERE id = %s", (owner,)).fetchone()
+        assert plan_migrations(connection) == current_versions()[16:]
+        assert apply_migrations(connection) == current_versions()[16:]
+        assert connection.execute("SELECT * FROM users WHERE id = %s", (owner,)).fetchone() == (*before, None)
+        for gender in ("male", "female", None):
+            connection.execute("UPDATE users SET gender = %s WHERE id = %s", (gender, owner))
+            assert connection.execute("SELECT gender FROM users WHERE id = %s", (owner,)).fetchone() == (gender,)
+        for gender in ("", "unknown", "男"):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                connection.execute("UPDATE users SET gender = %s WHERE id = %s", (gender, owner))
+        assert apply_migrations(connection) == []
+        assert connection.execute("SELECT * FROM users WHERE id = %s", (owner,)).fetchone() == (*before, None)
+        check_schema(connection)
+
+
+def test_stage_title_upgrade_renames_each_cohort_in_place(database_url, schema_directory):
+    for filename in SCHEMA_FILES[17:]:
+        (schema_directory / filename).unlink()
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        apply_migrations(connection, directory=schema_directory)
+        old_chapters = connection.execute(
+            "INSERT INTO chapter (birth_decade, sort_order, title, volume_title) VALUES "
+            "(50, 6, '零零年代卷', '知命沉淀'), (60, 5, '零零年代卷', '知命前后'), "
+            "(70, 4, '零零年代卷', '中年进击'), (NULL, 4, '零零年代卷', NULL) "
+            "RETURNING id, birth_decade, sort_order, volume_title"
+        ).fetchall()
+        chapter_id = old_chapters[0][0]
+        topic = connection.execute(
+            "INSERT INTO topic (chapter_id, title, description) VALUES (%s, '旧话题', '旧描述') RETURNING *",
+            (chapter_id,),
+        ).fetchone()
+        owner = connection.execute(
+            "INSERT INTO users (username, password) VALUES ('author', 'hash') RETURNING id"
+        ).fetchone()[0]
+        story = connection.execute(
+            "INSERT INTO story (user_id, title, body, chapter_id) VALUES (%s, '故事', '正文', %s) RETURNING *",
+            (owner, chapter_id),
+        ).fetchone()
+
+        assert apply_migrations(connection) == current_versions()[17:]
+        titles = {50: "五十岁前后", 60: "四十岁前后", 70: "三十岁前后", None: "零零年代卷"}
+        assert connection.execute(
+            "SELECT id, birth_decade, sort_order, volume_title, title FROM chapter ORDER BY id"
+        ).fetchall() == [(*row, titles[row[1]]) for row in sorted(old_chapters)]
+        assert connection.execute("SELECT * FROM topic").fetchall() == [topic]
+        assert connection.execute("SELECT * FROM story").fetchall() == [story]
+        assert apply_migrations(connection) == []
+
+
 def test_session_upgrade_grants_one_window_to_existing_members(database_url, schema_directory):
-    (schema_directory / "content/0016_occupation_selection.sql").unlink()
-    (schema_directory / "content/0015_occupation_topics.sql").unlink()
-    (schema_directory / "content/0014_decade_catalog.sql").unlink()
-    (schema_directory / "account/0013_session_expiry.sql").unlink()
+    for filename in SCHEMA_FILES[12:]:
+        (schema_directory / filename).unlink()
     with psycopg.connect(database_url, autocommit=True) as connection:
         # Install the previous version with a representative ledger and users.
         connection.execute("CREATE TABLE src_schema_migrations (version TEXT PRIMARY KEY, filename TEXT NOT NULL, "

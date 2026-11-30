@@ -7,6 +7,7 @@ from io import BytesIO
 from typing import BinaryIO
 
 from PIL import Image, UnidentifiedImageError
+from pillow_heif import register_heif_opener
 import psycopg
 
 from .errors import (
@@ -23,27 +24,40 @@ _FORMATS = {
     "WEBP": ("image/webp", "webp"),
 }
 _MIME_TYPES = {extension: mime_type for mime_type, extension in _FORMATS.values()}
+register_heif_opener(thumbnails=False)
 
 
-def _inspect_image(data: bytes, max_pixels: int) -> str:
-    """检查图片是否可用，只返回保存文件所需的扩展名。"""
+def _prepare_image(data: bytes, max_pixels: int) -> tuple[bytes, str]:
+    """校验实际图像，返回可供浏览器和访谈模型读取的文件。"""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(BytesIO(data)) as image:
-                if image.format not in _FORMATS:
-                    raise MediaUnsupportedError("只支持 JPEG、PNG 或 WebP 照片")
+                if image.format != "HEIF" and image.format not in _FORMATS:
+                    raise MediaUnsupportedError("只支持 JPEG、PNG、WebP 或 HEIC/HEIF 照片")
                 width, height = image.size
                 if width * height > max_pixels:
                     raise MediaTooLargeError("照片像素过大，请缩小后上传")
                 if getattr(image, "is_animated", False) or getattr(image, "n_frames", 1) != 1:
                     raise MediaUnsupportedError("暂不支持动画图片，请选择静态照片")
+                if image.format == "HEIF":
+                    # libheif 在解码时应用相机方向；存为通用 JPEG 供预览、访谈与冷恢复共用。
+                    try:
+                        image.load()
+                    except RuntimeError as exc:
+                        raise MediaInvalidImageError("无法解码这张 HEIC/HEIF 照片，请重新选择或转为 JPEG") from exc
+                    if image.width * image.height > max_pixels:
+                        raise MediaTooLargeError("照片像素过大，请缩小后上传")
+                    output = BytesIO()
+                    jpeg = image if image.mode == "RGB" else image.convert("RGB")
+                    jpeg.save(output, format="JPEG", quality=90, icc_profile=image.info.get("icc_profile"))
+                    return output.getvalue(), "jpg"
                 _, extension = _FORMATS[image.format]
                 image.verify()
             # verify 检查容器后重新解码，避免保存截断或损坏的图片。
             with Image.open(BytesIO(data)) as image:
                 image.load()
-            return extension
+            return data, extension
     except (Image.DecompressionBombWarning, Image.DecompressionBombError) as exc:
         raise MediaTooLargeError("照片像素过大，请缩小后上传") from exc
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError, EOFError, struct.error) as exc:
@@ -78,8 +92,7 @@ class MediaService:
         if not size:
             raise MediaEmptyError("照片文件不能为空")
 
-        data = b"".join(chunks)
-        extension = _inspect_image(data, self._max_pixels)
+        data, extension = _prepare_image(b"".join(chunks), self._max_pixels)
         file_path = f"{uuid.uuid4().hex}.{extension}"
         self._storage.save(file_path, data)
         try:

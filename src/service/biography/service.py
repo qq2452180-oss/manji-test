@@ -1,6 +1,7 @@
 """把本次故事融入用户的传记全文。"""
 
 from collections.abc import Mapping
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -14,6 +15,9 @@ class BiographyService:
 
     def get(self, user_id: int) -> dict | None:
         return self._repository.get(user_id)
+
+    def update(self, user_id: int, body: str, expected_updated_time: datetime) -> dict:
+        return self._repository.save(user_id, body, expected_updated_time)
 
     def merge_story(self, user_id: int, story: Mapping) -> dict:
         """读取旧稿、融合本次故事并保存新版全文。"""
@@ -37,7 +41,7 @@ class BiographyService:
                 "story_index": current["story_index"],
             }, ensure_ascii=False)),
         ], json_output=True)
-        return self._repository.save(user_id, _parse_body(raw))
+        return self._repository.save(user_id, _parse_body(raw), current.get("updated_time"))
 
 
 def _load_merge_prompt() -> str:

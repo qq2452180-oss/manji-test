@@ -3,12 +3,13 @@ import { ref } from 'vue';
 
 defineProps({ busy: Boolean, error: String });
 const emit = defineEmits(['confirm']);
-const draft = ref(null), occupation = ref('');
+const draft = ref(null), gender = ref(null), occupation = ref('');
+const genders = [{ value: 'male', label: '男' }, { value: 'female', label: '女' }];
 const occupations = ['教师', '医护人员', '工人', '农民', '军人', '机关或事业单位工作人员', '企业职员', '个体经营者', '司机或运输从业者', '餐饮或服务从业者', '技术人员', '文艺工作者', '家庭照护者'];
 </script>
 
 <template>
-  <form class="decade-form" @submit.prevent="draft && !busy && emit('confirm', { birthDecade: draft, occupation: occupation || null })">
+  <form class="decade-form" @submit.prevent="draft && !busy && emit('confirm', { birthDecade: draft, gender, occupation: occupation || null })">
     <fieldset :disabled="busy">
       <legend>出生年代</legend>
       <div class="decade-options">
@@ -17,6 +18,15 @@ const occupations = ['教师', '医护人员', '工人', '农民', '军人', '�
           <span class="decade-option-copy"><strong>{{ decade }} 后</strong><span>19{{ decade }}—19{{ decade + 9 }}</span></span>
         </label>
       </div>
+      <fieldset class="gender-field">
+        <legend>性别</legend>
+        <div class="gender-options">
+          <label v-for="item in genders" :key="item.value" class="gender-option" :class="{ chosen: gender === item.value }">
+            <input v-model="gender" type="radio" name="gender" :value="item.value" />
+            <span>{{ item.label }}</span>
+          </label>
+        </div>
+      </fieldset>
       <div class="occupation-field">
         <label for="occupation">主要职业</label>
         <div class="occupation-select">
@@ -30,7 +40,7 @@ const occupations = ['教师', '医护人员', '工人', '农民', '军人', '�
     </fieldset>
     <p v-if="error" role="alert" class="connected-error">{{ error }}</p>
     <div class="decade-actions">
-      <button class="decade-confirm" type="submit" :disabled="!draft || busy">{{ busy ? '正在保存…' : '确认并查看话题' }}</button>
+      <button class="decade-confirm" type="submit" :disabled="!draft || busy">{{ busy ? '正在保存…' : '确认应进行讲述' }}</button>
     </div>
   </form>
 </template>

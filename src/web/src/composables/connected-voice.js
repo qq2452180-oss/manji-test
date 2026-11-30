@@ -53,8 +53,8 @@ export function useConnectedVoice({ onSessionChange = async () => {}, onError = 
       if (result.status === 'STOPPING' && !result.turn_pending) result = await api.stopVoiceCall(call.callId);
     }
     if (!terminal(result)) throw new Error('最后一轮讲述仍在保存，请稍后重试暂停。');
-    if (attempt === call) { attempt = null; settling.value = false; }
-    await sync(call);
+    try { await sync(call); }
+    finally { if (attempt === call) { attempt = null; settling.value = false; } }
     return true;
   }
   async function fail(error, call, result) {

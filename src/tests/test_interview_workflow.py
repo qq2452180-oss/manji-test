@@ -1115,7 +1115,11 @@ def test_summary_materials_only_include_original_user_words(flow):
     assert "后来呢？" not in encoded
 
 
-def test_photo_interview_writes_user_words_without_layout_and_keeps_original_photo(flow, tmp_path):
+@pytest.mark.parametrize(("image_format", "filename", "upload_type", "mode"), [
+    ("PNG", "family.png", "image/png", "photo"),
+    ("HEIF", "IMG_001", "application/octet-stream", "voice"),
+])
+def test_interview_photo_survives_writing_and_can_be_displayed(flow, tmp_path, image_format, filename, upload_type, mode):
     from src.api.auth.dependencies import get_current_user_id
     from src.api.interview.router import media_error, router
     from src.service.media import LocalMediaStorage, MediaRepository, MediaService
@@ -1149,18 +1153,21 @@ def test_photo_interview_writes_user_words_without_layout_and_keeps_original_pho
     app.add_exception_handler(MediaError, media_error)
     app.dependency_overrides[get_current_user_id] = lambda: 1
     photo = BytesIO()
-    Image.new("RGB", (4, 4), "blue").save(photo, format="PNG")
+    image = Image.new("RGB", (96, 32), "blue")
+    orientation = Image.Exif()
+    orientation[274] = 6
+    image.save(photo, format=image_format, exif=orientation.tobytes())
     photo_bytes = photo.getvalue()
     original = "这是我和家人在家门前的合影。"
     flow.writer.return_value = json.dumps({"title": "家门前的合影", "body": original}, ensure_ascii=False)
 
     with TestClient(app) as client:
-        started = client.post("/api/interviews", json={"resume_mode": "photo", "topic_id": TOPIC_ID})
+        started = client.post("/api/interviews", json={"resume_mode": mode, "topic_id": TOPIC_ID})
         assert started.status_code == 201
         session_id = started.json()["session_id"]
         path = f"/api/interviews/{session_id}"
         uploaded = client.post(
-            path + "/photos", files={"photo": ("family.png", photo_bytes, "image/png")},
+            path + "/photos", files={"photo": (filename, photo_bytes, upload_type)},
             data={"text": original},
         )
         assert uploaded.status_code == 201
@@ -1189,8 +1196,14 @@ def test_photo_interview_writes_user_words_without_layout_and_keeps_original_pho
         assert all(set(message) == {"source_turn_id", "role", "text"} for message in supplied[0]["messages"])
         restored_photo = client.get(path + f"/photos/{media_id}")
         assert restored_photo.status_code == 200
-        assert restored_photo.content == photo_bytes
-        assert restored_photo.headers["content-type"] == "image/png"
+        if image_format == "HEIF":
+            assert restored_photo.headers["content-type"] == "image/jpeg"
+            with Image.open(BytesIO(restored_photo.content)) as decoded:
+                decoded.load()
+                assert decoded.format == "JPEG" and decoded.size == (32, 96)
+        else:
+            assert restored_photo.content == photo_bytes
+            assert restored_photo.headers["content-type"] == "image/png"
         assert client.get(f"/api/interviews/999/photos/{media_id}").status_code == 404
 
 

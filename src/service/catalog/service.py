@@ -32,9 +32,12 @@ class CatalogService:
             raise CatalogError("话题目录暂时无法读取，请稍后重试", 503) from exc
         return {"chapters": chapters}
 
-    def member_catalog(self, user_id: int, decade: int | None = None, occupation: str | None = None) -> dict:
+    def member_catalog(
+        self, user_id: int, decade: int | None = None, occupation: str | None = None,
+        gender: str | None = None,
+    ) -> dict:
         try:
-            catalog = self._repository.member_catalog(user_id, decade, occupation)
+            catalog = self._repository.member_catalog(user_id, decade, occupation, gender)
             key = (user_id, catalog["birth_decade"], catalog["occupation"])
             with self._jobs_lock:
                 job = self._jobs.get(key)
@@ -52,8 +55,10 @@ class CatalogService:
         except psycopg.Error as exc:
             raise CatalogError("年代目录暂时无法读取，请稍后重试", 503) from exc
 
-    def select_catalog(self, user_id: int, decade: int, occupation: str | None = None) -> dict:
-        catalog = self.member_catalog(user_id, decade, occupation)
+    def select_catalog(
+        self, user_id: int, decade: int, occupation: str | None = None, gender: str | None = None,
+    ) -> dict:
+        catalog = self.member_catalog(user_id, decade, occupation, gender)
         if not occupation or catalog.get("occupation_status") == "completed":
             return catalog
         key = (user_id, decade, occupation)

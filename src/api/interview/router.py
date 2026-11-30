@@ -123,6 +123,24 @@ def retry_reply(
     return request.app.state.interview.retry(user_id, session_id)
 
 
+@router.post("/api/interviews/{session_id}/finish-background", status_code=202)
+def finish_interview_background(
+    session_id: str, request: Request,
+    user_id: int = Depends(get_current_user_id),
+    body: InterviewFinish | None = Body(default=None),
+):
+    return request.app.state.interview_finisher.submit(
+        user_id, session_id, rebase=bool(body and body.rebase),
+    )
+
+
+@router.get("/api/interviews/{session_id}/finish-background")
+def get_interview_background_finish(
+    session_id: str, request: Request, user_id: int = Depends(get_current_user_id),
+):
+    return request.app.state.interview_finisher.get(user_id, session_id)
+
+
 @router.get("/api/interviews/{session_id}/photos/{media_id}")
 def read_photo(
     session_id: str, media_id: int, request: Request,

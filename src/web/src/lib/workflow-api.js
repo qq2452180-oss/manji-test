@@ -55,7 +55,7 @@ function normalizeResult(value, catalog = false) {
   ]));
 }
 
-function responseError(status, body) {
+function responseError(status, body, fallbackMessage = '请求没有成功，请稍后重试。') {
   const detail = body?.detail;
   let message = typeof detail === 'string' ? detail : detail?.message;
   let code = body?.code || detail?.code || `HTTP_${status}`;
@@ -67,7 +67,7 @@ function responseError(status, body) {
     message = '登录状态已失效，请重新登录后继续。';
     code = 'AUTH_REQUIRED';
   }
-  const error = new ApiError(message || '请求没有成功，请稍后重试。', {
+  const error = new ApiError(message || fallbackMessage, {
     status, code, details: body,
   });
   error.body = body;
@@ -81,18 +81,20 @@ function responseError(status, body) {
 
 async function request(path, {
   method = 'GET', body, timeoutMs = REQUEST_TIMEOUT_MS,
-  authenticated = true, accountBound = authenticated,
+  authenticated = true, accountBound = authenticated, responseType = 'json',
 } = {}) {
   if (authenticated && !getAuthToken()) assertIdentity(await ensureIdentity());
   const owner = authContext();
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
-  const headers = authenticated ? sessionHeaders({ Accept: 'application/json' }, owner.token) : { Accept: 'application/json' };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const accept = responseType === 'blob' ? 'image/jpeg, image/png, image/webp, application/json' : 'application/json';
+  const headers = authenticated ? sessionHeaders({ Accept: accept }, owner.token) : { Accept: accept };
+  const multipart = body instanceof FormData;
+  if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
   try {
     const response = await fetch(path, {
       method, headers, credentials: authenticated ? 'same-origin' : 'omit', cache: 'no-store', signal: controller.signal,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) }),
     });
     if (accountBound) assertContext(owner);
     const isJson = response.headers.get('content-type')?.includes('application/json');
@@ -108,7 +110,21 @@ async function request(path, {
     if (accountBound) assertContext(owner);
     if (!response.ok) {
       if (response.status === 401 && authenticated) identityCache = null;
-      throw responseError(response.status, payload);
+      const fallback = response.status === 413 && multipart && body.has('photo')
+        ? '照片超过上传大小限制，请缩小后再发送。' : undefined;
+      throw responseError(response.status, payload, fallback);
+    }
+    if (responseType === 'blob') {
+      if (!/^image\/(jpeg|png|webp)(?:;|$)/i.test(response.headers.get('content-type') || '') || typeof response.blob !== 'function') {
+        throw new ApiError('照片暂时无法预览，请重试。', { code: 'PHOTO_PREVIEW_INVALID' });
+      }
+      const photo = await response.blob();
+      if (accountBound) assertContext(owner);
+      if (!(photo instanceof Blob) || !/^image\/(jpeg|png|webp)(?:;|$)/i.test(photo.type)) {
+        throw new ApiError('照片暂时无法预览，请重试。', { code: 'PHOTO_PREVIEW_INVALID' });
+      }
+      if (!photo.size) throw new ApiError('照片内容为空，请重试。', { code: 'PHOTO_PREVIEW_EMPTY' });
+      return photo;
     }
     if (!isJson) {
       throw new ApiError('服务返回的数据无法读取，请稍后重试。', { code: 'INVALID_RESPONSE' });
@@ -176,9 +192,9 @@ export async function getCatalog() {
   return normalizeResult(await request('/api/catalog/mine'), true);
 }
 
-export async function saveBirthDecade(birthDecade, occupation = null) {
+export async function saveBirthDecade(birthDecade, occupation = null, gender = null) {
   return normalizeResult(await request('/api/catalog/mine', {
-    method: 'PUT', body: { birth_decade: birthDecade, occupation },
+    method: 'PUT', body: { birth_decade: birthDecade, occupation, gender },
   }), true);
 }
 
@@ -253,6 +269,21 @@ export async function submitText(id, text) {
   }));
 }
 
+export async function uploadInterviewPhoto(id, file, text = '') {
+  const path = resourcePath('interviews', id, '/photos');
+  if (!(file instanceof Blob) || !file.size) {
+    throw new ApiError('请选择要发送的照片。', { code: 'PHOTO_REQUIRED' });
+  }
+  const form = new FormData();
+  form.append('photo', file, file.name || 'photo');
+  form.append('text', text);
+  return normalizeResult(await request(path, { method: 'POST', body: form }));
+}
+
+export async function getInterviewPhoto(id, mediaId) {
+  return request(resourcePath('interviews', id, `/photos/${normalizeId(mediaId)}`), { responseType: 'blob' });
+}
+
 export async function retryInterview(id) {
   return normalizeResult(await request(resourcePath('interviews', id, '/retry'), { method: 'POST' }));
 }
@@ -261,6 +292,16 @@ export async function finishInterview(id, { rebase = false } = {}) {
   return normalizeResult(await request(resourcePath('interviews', id, '/finish'), {
     method: 'POST', timeoutMs: FINISH_TIMEOUT_MS, ...(rebase ? { body: { rebase: true } } : {}),
   }));
+}
+
+export async function startBackgroundFinish(id, { rebase = false } = {}) {
+  return normalizeResult(await request(resourcePath('interviews', id, '/finish-background'), {
+    method: 'POST', ...(rebase ? { body: { rebase: true } } : {}),
+  }));
+}
+
+export async function getBackgroundFinish(id) {
+  return normalizeResult(await request(resourcePath('interviews', id, '/finish-background')));
 }
 
 export async function getStory(id) {
@@ -273,6 +314,12 @@ export async function getHome() {
 
 export async function getBiography() {
   return normalizeResult(await request('/api/biography'));
+}
+
+export function saveBiography(body, expectedUpdatedTime) {
+  return request('/api/biography', {
+    method: 'PATCH', body: { body, expected_updated_time: expectedUpdatedTime },
+  });
 }
 
 export async function getChapter(id) {

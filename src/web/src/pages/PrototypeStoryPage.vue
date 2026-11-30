@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import PrototypeMemoryImage from '../components/PrototypeMemoryImage.vue';
 import { getPrototypeStoryImage } from '../lib/prototype-images.js';
 import { prototypeBackLink, prototypeHomeUrl, prototypeInterviewUrl, prototypeHistoryUrl, prototypeSource } from '../lib/prototype-topic.js';
@@ -29,10 +30,7 @@ onMounted(() => {
 <template>
   <main class="prototype-story" data-testid="prototype-story-page">
     <header class="prototype-story-header">
-      <a class="prototype-story-back" :href="back.href">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
-        <span>{{ back.label }}</span>
-      </a>
+      <PageBack class="prototype-story-back" :href="back.href">{{ back.label }}</PageBack>
     </header>
 
     <div class="prototype-story-reading">

@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import * as workflow from '../lib/workflow-api.js';
 import { getAuthToken } from '../lib/api.js';
-import { homeUrl, interviewUrl, loginUrl, organizingUrl, historyUrl } from '../lib/workflow-navigation.js';
+import { homeUrl, interviewUrl, loginUrl, organizingUrl } from '../lib/workflow-navigation.js';
 import '../styles/prototype-story.css';
 
 const params = new URLSearchParams(location.search);
@@ -11,9 +12,6 @@ const storyId = params.getAll('story_id').length === 1 && /^[1-9]\d*$/.test(para
 const story = ref(null), topic = ref(null), loading = ref(true), error = ref('');
 const visible = ref(!document.hidden), authChanged = ref(false), authRequired = ref(false);
 const paragraphs = computed(() => (story.value?.body || '').split(/\n\s*\n/).map(text => text.trim()).filter(Boolean));
-const sourceId = computed(() => story.value?.source_session_id ? String(story.value.source_session_id) : '');
-const sources = computed(() => Array.isArray(story.value?.source_sessions) ? story.value.source_sessions
-  : story.value?.source_sessions === undefined && sourceId.value ? [{ session_id: sourceId.value }] : []);
 const supplement = computed(() => story.value?.active_supplement);
 const continuation = computed(() => {
   if (story.value?.pending_processing?.session_id) return organizingUrl(story.value.pending_processing.session_id, { storyId });
@@ -76,7 +74,9 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="prototype-story" data-testid="connected-story-page">
-    <header class="prototype-story-header"><a class="prototype-story-back" :href="homeUrl(topic?.chapter_id || story?.chapter_id)"><span aria-hidden="true">‹</span> 返回人生轨迹</a></header>
+    <header class="prototype-story-header">
+      <PageBack class="prototype-story-back" :href="homeUrl(topic?.chapter_id || story?.chapter_id)">返回人生轨迹</PageBack>
+    </header>
     <div v-if="visible" class="prototype-story-reading">
       <template v-if="story && !authChanged">
         <p v-if="topic" class="prototype-story-context"><span>{{ topic.title }}</span></p>
@@ -86,7 +86,6 @@ onBeforeUnmount(() => {
         <footer class="prototype-story-actions">
           <a v-if="continuation" class="prototype-story-action" :href="continuation" data-testid="continue-topic">{{ continuationLabel }}<span aria-hidden="true"> →</span></a>
           <a v-else class="prototype-story-action" :href="homeUrl(story.chapter_id)" data-testid="select-story-topic">选一个话题继续讲述<span aria-hidden="true"> →</span></a>
-          <a v-for="(source, index) in sources" :key="source.session_id" class="prototype-story-source" :href="historyUrl(source.session_id)" data-testid="story-answers">{{ sources.length === 1 ? '查看讲述记录' : `查看第 ${index + 1} 次讲述问答` }}</a>
         </footer>
       </template>
       <section v-else class="prototype-story-empty">

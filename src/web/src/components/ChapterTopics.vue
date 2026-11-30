@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, useId, watch } from 'vue';
+import { computed, ref, useId, watch } from 'vue';
 import '../styles/chapter-topics.css';
 
 const props = defineProps({
@@ -11,14 +11,12 @@ const props = defineProps({
 });
 const emit = defineEmits(['select', 'chapter-change']);
 const instanceId = useId();
-const track = ref(null);
-const tabElements = new Map();
 const firstSelection = value => props.chapters.find(chapter => chapter.id === value)?.id || props.chapters[0]?.id || '';
 const selectedId = ref(firstSelection(props.initialChapterId));
-const selectedIndex = computed(() => props.chapters.findIndex(chapter => chapter.id === selectedId.value));
+const selectedChapter = computed(() => props.chapters.find(chapter => chapter.id === selectedId.value));
 const sections = computed(() => {
   const groups = new Map();
-  for (const content of props.chapters[selectedIndex.value]?.core_contents || []) {
+  for (const content of selectedChapter.value?.core_contents || []) {
     const title = content.section_title || '';
     if (!groups.has(title)) groups.set(title, []);
     groups.get(title).push(content);
@@ -30,37 +28,9 @@ const tabId = chapterId => `chapter-topics-tab-${instanceId}-${chapterId}`;
 const number = value => String(value + 1).padStart(2, '0');
 const hasStory = (chapterId, contentId) => props.toldTopics.some(topic => topic.chapterId === chapterId && topic.contentId === contentId);
 
-function setTabElement(chapterId, element) {
-  if (element) tabElements.set(chapterId, element);
-  else tabElements.delete(chapterId);
-}
-
-async function revealSelection({ focus = false, animate = true } = {}) {
-  await nextTick();
-  const rail = track.value, tab = tabElements.get(selectedId.value);
-  if (!rail || !tab?.isConnected) return;
-  if (focus) tab.focus({ preventScroll: true });
-  const railRect = rail.getBoundingClientRect(), tabRect = tab.getBoundingClientRect();
-  const inset = 6;
-  let nextLeft = rail.scrollLeft;
-  if (tabRect.left < railRect.left + inset) nextLeft += tabRect.left - railRect.left - inset;
-  else if (tabRect.right > railRect.right - inset) nextLeft += tabRect.right - railRect.right + inset;
-  nextLeft = Math.max(0, Math.min(nextLeft, rail.scrollWidth - rail.clientWidth));
-  if (Math.abs(nextLeft - rail.scrollLeft) < 1) return;
-  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-  // Only the timeline moves; changing a chapter never scrolls the page vertically.
-  rail.scrollTo?.({ left: nextLeft, behavior: animate && !reducedMotion ? 'smooth' : 'auto' });
-}
-
-function selectChapter(chapterId, options) {
-  if (!props.chapters.some(chapter => chapter.id === chapterId)) return;
+function selectChapter(chapterId) {
   selectedId.value = chapterId;
   emit('chapter-change', chapterId);
-  void revealSelection(options);
-}
-function stepChapter(direction) {
-  const chapter = props.chapters[selectedIndex.value + direction];
-  if (chapter) selectChapter(chapter.id);
 }
 function onTabKeydown(event, index) {
   let nextIndex;
@@ -70,15 +40,15 @@ function onTabKeydown(event, index) {
   else if (event.key === 'End') nextIndex = props.chapters.length - 1;
   else return;
   event.preventDefault();
-  selectChapter(props.chapters[nextIndex].id, { focus: true });
+  const id = props.chapters[nextIndex].id;
+  selectChapter(id);
+  document.getElementById(tabId(id))?.focus();
 }
 
-watch(() => props.initialChapterId, value => selectChapter(firstSelection(value), { animate: false }));
+watch(() => props.initialChapterId, value => { selectedId.value = firstSelection(value); });
 watch(() => props.chapters, chapters => {
   if (!chapters.some(chapter => chapter.id === selectedId.value)) selectedId.value = firstSelection(props.initialChapterId);
-  void revealSelection({ animate: false });
 });
-onMounted(() => { void revealSelection({ animate: false }); });
 
 function chooseTopic(chapterId, contentId) {
   if (props.topicsDisabled) return;
@@ -89,22 +59,17 @@ function chooseTopic(chapterId, contentId) {
 </script>
 
 <template>
-  <section class="chapter-topics chapter-timeline" aria-label="人生章节时间轴">
+  <section class="chapter-topics" aria-label="人生章节">
     <template v-if="chapters.length">
-      <div class="chapter-timeline-toolbar">
-        <div class="chapter-timeline-navigation" role="group" aria-label="切换章节">
-          <button class="chapter-timeline-step" type="button" aria-label="上一章" :disabled="selectedIndex <= 0" @click="stepChapter(-1)"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m14 7-5 5 5 5" /></svg></button>
-          <button class="chapter-timeline-step" type="button" aria-label="下一章" :disabled="selectedIndex >= chapters.length - 1" @click="stepChapter(1)"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m10 7 5 5-5 5" /></svg></button>
-        </div>
+      <div class="chapter-stage-heading">
+        <h2 :id="`chapter-choice-${instanceId}`">想从哪里聊起？</h2>
       </div>
-      <div ref="track" class="chapter-timeline-track" role="tablist" aria-label="人生章节" aria-orientation="horizontal">
+      <div class="chapter-stage-grid" role="tablist" :aria-labelledby="`chapter-choice-${instanceId}`">
         <button
           v-for="(chapter, index) in chapters"
           :id="tabId(chapter.id)"
           :key="chapter.id"
-          :ref="element => setTabElement(chapter.id, element)"
           class="chapter-topic-choice"
-          :class="{ 'is-selected': selectedId === chapter.id }"
           type="button"
           role="tab"
           :aria-selected="selectedId === chapter.id"
@@ -114,9 +79,8 @@ function chooseTopic(chapterId, contentId) {
           @click="selectChapter(chapter.id)"
           @keydown="onTabKeydown($event, index)"
         >
-          <span class="chapter-timeline-number" aria-hidden="true">{{ number(index) }}</span>
-          <span class="chapter-timeline-node" aria-hidden="true"></span>
           <span class="chapter-topic-name">{{ chapter.title }}</span>
+          <span v-if="chapter.decade_title && chapter.decade_title !== chapter.title" class="chapter-topic-decade">{{ chapter.decade_title }}</span>
         </button>
       </div>
       <section
@@ -130,7 +94,9 @@ function chooseTopic(chapterId, contentId) {
         :tabindex="selectedId === chapter.id ? 0 : -1"
       >
         <template v-if="selectedId === chapter.id">
-          <header class="chapter-topic-panel-heading"><h2>{{ chapter.volume_title || chapter.title }}</h2></header>
+          <header class="chapter-topic-panel-heading">
+            <h2>{{ chapter.title }}的话题</h2>
+          </header>
           <component :is="section.title ? 'details' : 'div'" v-for="(section, sectionIndex) in sections"
             :key="section.title" :class="{ 'chapter-section': section.title }" :open="section.title && sectionIndex === 0">
             <summary v-if="section.title">{{ section.title }}</summary>

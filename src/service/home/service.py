@@ -1,10 +1,12 @@
-"""读取主页和传记、修改已完成故事，不恢复访谈图或调用模型。"""
+"""读取主页、编辑传记和已完成故事，不恢复访谈图或调用模型。"""
+
+from datetime import datetime
 
 import psycopg
 
 from ..interview.repository import InterviewSessionRepository
 from ..story import StoryRepository, StoryVersionConflict
-from ..biography import BiographyService
+from ..biography import BiographyService, BiographyVersionConflict
 from .progress import TopicProgressRepository
 
 
@@ -97,6 +99,7 @@ class HomeService:
             raise HomeError("传记暂时无法读取，请稍后重试", 503) from exc
         return {
             "body": biography["body"] if biography else None,
+            "updated_time": biography["updated_time"] if biography else None,
             "last_story_time": max(
                 (chapter["last_story_time"] for chapter in chapters), default=None,
             ),
@@ -105,6 +108,16 @@ class HomeService:
                 for chapter in chapters
             ],
         }
+
+    def update_biography(self, user_id: int, body: str, expected_updated_time: datetime) -> dict:
+        if self._biography is None:
+            raise HomeError("传记暂时无法保存，请稍后重试", 503)
+        try:
+            return self._biography.update(user_id, body, expected_updated_time)
+        except BiographyVersionConflict as exc:
+            raise HomeError(str(exc), 409) from exc
+        except psycopg.Error as exc:
+            raise HomeError("传记暂时无法保存，请稍后重试", 503) from exc
 
     def get_chapter(self, user_id: int, chapter_id: int) -> dict:
         try:

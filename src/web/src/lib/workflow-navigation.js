@@ -23,7 +23,20 @@ export function interviewUrl({ topicId, chapterId, sessionId, storyId } = {}) {
 }
 
 export function organizingUrl(sessionId, { storyId } = {}) {
-  return pageUrl('organizing', { session_id: normalizeId(sessionId), story_id: storyId });
+  return finishingHomeUrl(sessionId, { storyId });
+}
+
+export function finishingHomeUrl(sessionId, { chapterId, storyId } = {}) {
+  return pageUrl('index', { finish_session_id: normalizeId(sessionId), chapter_id: chapterId, story_id: storyId });
+}
+
+export function legacyOrganizingRedirect(search) {
+  const params = new URLSearchParams(search);
+  try {
+    if (params.getAll('session_id').length !== 1) return homeUrl();
+    const storyId = params.getAll('story_id').length === 1 ? params.get('story_id') : undefined;
+    return finishingHomeUrl(params.get('session_id'), { storyId });
+  } catch (_) { return homeUrl(); }
 }
 
 export function storyUrl(storyId, { sessionId } = {}) {

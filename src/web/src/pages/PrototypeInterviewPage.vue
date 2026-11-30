@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import VoiceRing from '../components/VoiceRing.vue';
+import PageBack from '../components/PageBack.vue';
 import { prototypeBackLink, prototypeInterviewUrl, prototypeOrganizingUrl, prototypeStoryUrl } from '../lib/prototype-topic.js';
 import { usePrototypeState, resolvePrototypeInterview, getPrototypeSession, getPrototypeSessionTurns, startPrototypeSession, pausePrototypeSession, resumePrototypeSession, advancePrototypeSession, organizePrototypeSession, savePrototypeTopicDraft, answerPrototypeTopic } from '../lib/prototype-state.js';
 import { getPrototypeScenario } from '../lib/prototype-scenarios.js';
@@ -127,7 +128,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="prototype-interview" data-testid="prototype-interview-page">
     <header class="prototype-interview-header">
-      <a class="prototype-interview-back" :href="back.href" @click="pause"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg><span>{{ back.label }}</span></a>
+      <PageBack class="prototype-interview-back" :href="back.href" @click="pause">{{ back.label }}</PageBack>
       <span class="prototype-interview-label">{{ libraryTopic ? '话题讲述' : '讲述' }}</span>
     </header>
     <section v-if="context.kind === 'invalid'" class="prototype-interview-unavailable">

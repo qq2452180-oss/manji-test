@@ -1,28 +1,44 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import * as workflow from '../lib/workflow-api.js';
 import { getAuthToken } from '../lib/api.js';
-import { homeUrl, interviewUrl, loginUrl, organizingUrl, storyUrl } from '../lib/workflow-navigation.js';
+import { validateInterviewPhoto } from '../lib/interview-photo.js';
+import { finishingHomeUrl, homeUrl, interviewUrl, loginUrl, organizingUrl, storyUrl } from '../lib/workflow-navigation.js';
 import { navigate } from '../lib/navigation.js';
 import { useConnectedVoice } from '../composables/connected-voice.js';
 import VoiceRing from '../components/VoiceRing.vue';
+import PageBack from '../components/PageBack.vue';
+import ConnectedInterviewPhoto from '../components/ConnectedInterviewPhoto.vue';
+import SelectedInterviewPhoto from '../components/SelectedInterviewPhoto.vue';
 import '../styles/prototype-interview.css';
 import '../styles/connected-call.css';
+import '../styles/connected-text.css';
 
 const params = new URLSearchParams(location.search);
 let interaction = ['text', 'voice'].includes(params.get('interaction')) ? params.get('interaction') : null;
 const textMode = ref(interaction === 'text'), voiceStarted = ref(false);
+const connectingCall = ref(false);
 const entryChosen = ref(false);
-const entryModes = [{ mode: 'voice', label: '语音讲述' }, { mode: 'text', label: '文字讲述' }];
+const entryModes = [
+  { mode: 'voice', label: '语音讲述', interviewLabel: '语音访谈' },
+  { mode: 'text', label: '文字讲述', interviewLabel: '文字访谈' },
+];
+const availableEntryModes = computed(() => entryChosen.value
+  ? entryModes.filter(entry => entry.mode === (textMode.value ? 'text' : 'voice')) : entryModes);
 const identifier = name => params.getAll(name).length === 1 && /^[1-9]\d*$/.test(params.get(name) || '')
   && Number.isSafeInteger(Number(params.get(name))) ? params.get(name) : '';
 const sessionId = ref(identifier('session_id'));
 const topicId = ref(identifier('topic_id'));
 const chapterId = identifier('chapter_id');
 const targetStoryId = ref(identifier('story_id')), targetStoryTitle = ref('');
+const openedFromStory = Boolean(targetStoryId.value);
 const topic = ref(null), chapterTitle = ref(''), messages = ref([]), status = ref('');
 const sessionLoaded = ref(false), nextNode = ref(null);
 const draft = ref(''), error = ref(''), loading = ref(true), busy = ref(false), paused = ref(true);
+const photoInput = ref(null), selectedPhoto = ref(null), photoPreview = ref('');
+const checkingPhoto = ref(false), photoError = ref('');
+const textMessages = ref(null), followLatest = ref(true), textViewportHeight = ref(0);
+let photoPickerContext = null, photoSelection = 0, textResizeObserver;
 const callSummary = ref(null), endCallButton = ref(null), endingCall = ref(false);
 const needsRefresh = ref(false), savePending = ref(false), authChanged = ref(false), authRequired = ref(false), pageVisible = ref(!document.hidden);
 const invalid = ref(['session_id', 'topic_id', 'chapter_id', 'story_id'].some(name => params.has(name) && !identifier(name)));
@@ -41,15 +57,16 @@ const pendingReply = computed(() => status.value === 'reply_pending');
 const legacyReadOnly = computed(() => sessionLoaded.value && sessionId.value && !topic.value && !isGlobal.value
   && status.value !== 'completed'
   && !(status.value === 'writing_pending' && ['memory_update', 'summary'].includes(nextNode.value)));
-const canSend = computed(() => sessionId.value && !busy.value && !loading.value && !paused.value && !pendingReply.value
-  && !finished.value && !legacyReadOnly.value && !needsRefresh.value && !savePending.value && !authChanged.value && draft.value.trim());
 const hasNarration = computed(() => messages.value.some(message => message.role === 'user'));
+const hasWrittenNarration = computed(() => messages.value.some(message => message.role === 'user'
+  && typeof message.content === 'string' && message.content.trim()));
 const canFinish = computed(() => sessionId.value && !busy.value && !loading.value && !pendingReply.value
   && !finished.value && !legacyReadOnly.value && !needsRefresh.value && !savePending.value && !authChanged.value && !draft.value.trim()
   && !voiceSettling.value
-  && hasNarration.value);
+  && !checkingPhoto.value && !selectedPhoto.value && hasWrittenNarration.value);
 let alive = true, generation = 0, owner = getAuthToken(), pendingInput = null;
 let completedStoryId = '', resumeKind = sessionId.value ? 'home_return' : null, resumeRequestId = null;
+let acceptedFinish = null;
 const current = version => alive && pageVisible.value && generation === version && !authChanged.value && (!owner || owner === getAuthToken());
 const draftKey = () => sessionId.value ? `manji.connected.draft.${sessionId.value}` : '';
 const voice = useConnectedVoice({
@@ -67,15 +84,93 @@ const voice = useConnectedVoice({
 const { phase: voicePhase, agentState, caption: voiceCaption, level: voiceLevel, settling: voiceSettling } = voice;
 const showVoice = computed(() => !textMode.value && voiceStarted.value && !legacyReadOnly.value && !finished.value);
 const showEntryChoice = computed(() => !entryChosen.value && paused.value && !showVoice.value
-  && !isGlobal.value && !targetStoryId.value && Boolean(topicId.value || chapterId || sessionId.value)
+  && (openedFromStory || (!isGlobal.value && !targetStoryId.value && (topicId.value || chapterId || sessionId.value)))
   && !legacyReadOnly.value && !finished.value && !pendingReply.value && !savePending.value && !needsRefresh.value);
+const showTextChat = computed(() => textMode.value && entryChosen.value && !entryPreview.value
+  && !legacyReadOnly.value && !finished.value && !invalid.value && !authChanged.value);
+const pausedCall = computed(() => showVoice.value && sessionId.value && paused.value && voicePhase.value === 'paused'
+  && !connectingCall.value && !endingCall.value);
+const inputReady = computed(() => sessionId.value && !busy.value && !loading.value && !authChanged.value && !invalid.value
+  && !finished.value && !legacyReadOnly.value && !pendingReply.value && !savePending.value && !needsRefresh.value);
+const canChoosePhoto = computed(() => inputReady.value && ((showTextChat.value && !paused.value)
+  || (pausedCall.value && !voiceSettling.value)));
+const canSend = computed(() => !checkingPhoto.value && (showVoice.value ? canChoosePhoto.value && !!selectedPhoto.value
+  : inputReady.value && !paused.value && (draft.value.trim() || selectedPhoto.value)));
+const needsCallRecovery = computed(() => pendingReply.value || savePending.value || needsRefresh.value);
+const showCallRetry = computed(() => needsCallRecovery.value || (error.value && !pausedCall.value));
+const canEndCall = computed(() => !voiceSettling.value && !endingCall.value && !checkingPhoto.value && !selectedPhoto.value && (!busy.value || connectingCall.value));
+const pausedPhotoReply = computed(() => {
+  const latest = messages.value.at(-1);
+  return pausedCall.value && latest?.role === 'assistant' && messages.value.at(-2)?.image_ids?.length ? latest.content : '';
+});
 const ringState = computed(() => voicePhase.value === 'connected'
   ? agentState.value === 3 ? 'speaking' : agentState.value === 2 ? 'thinking' : 'listening'
-  : busy.value || voicePhase.value === 'connecting' ? 'connecting' : 'paused');
+  : connectingCall.value || voicePhase.value === 'connecting' ? 'connecting' : 'paused');
 const callStatus = computed(() => voiceSettling.value ? '保存中'
   : voicePhase.value === 'connected' ? '通话中'
-  : busy.value || voicePhase.value === 'connecting' ? '连接中' : '已暂停');
+  : connectingCall.value || voicePhase.value === 'connecting' ? '连接中' : '已暂停');
 let readVersion = 0;
+
+function clearPhoto() {
+  photoSelection++; checkingPhoto.value = false; photoError.value = '';
+  if (photoPreview.value) URL.revokeObjectURL(photoPreview.value);
+  photoPreview.value = ''; selectedPhoto.value = null;
+}
+function choosePhoto() {
+  if (!canChoosePhoto.value) return;
+  photoPickerContext = { owner, sessionId: sessionId.value };
+  photoInput.value?.click();
+}
+async function selectPhoto(event) {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  const context = photoPickerContext;
+  photoPickerContext = null;
+  if (!file || !context) return;
+  const selection = ++photoSelection;
+  const stillSelected = () => selection === photoSelection && alive && !authChanged.value
+    && context.owner === owner && owner === getAuthToken() && context.sessionId === sessionId.value
+    && (showTextChat.value || pausedCall.value);
+  checkingPhoto.value = true; photoError.value = '';
+  try {
+    const type = await validateInterviewPhoto(file);
+    if (!stillSelected()) return;
+    const url = URL.createObjectURL(file.type === type ? file : file.slice(0, file.size, type));
+    clearPhoto();
+    selectedPhoto.value = file; photoPreview.value = url;
+    error.value = '';
+  } catch (cause) {
+    if (stillSelected()) photoError.value = cause.message || '无法读取这张照片，请重新选择。';
+  } finally {
+    if (selection === photoSelection) checkingPhoto.value = false;
+  }
+}
+function removePhoto() {
+  if (busy.value || needsRefresh.value || savePending.value || pendingReply.value) return;
+  clearPhoto();
+  if (pendingInput?.photo) { pendingInput = null; saveDraft(); }
+}
+function updateTextViewport() {
+  const viewport = window.visualViewport;
+  textViewportHeight.value = Math.round(viewport && viewport.scale === 1 ? viewport.height : window.innerHeight);
+}
+function trackTextScroll() {
+  const area = textMessages.value;
+  if (area) followLatest.value = area.scrollHeight - area.scrollTop - area.clientHeight < 64;
+}
+async function scrollTextToLatest(force = false) {
+  if (force) followLatest.value = true;
+  await nextTick();
+  if (showTextChat.value && followLatest.value && textMessages.value) textMessages.value.scrollTop = textMessages.value.scrollHeight;
+}
+watch([messages, showTextChat, textViewportHeight, selectedPhoto, busy, error], () => { void scrollTextToLatest(); }, { flush: 'post' });
+watch(textMessages, area => {
+  textResizeObserver?.disconnect();
+  if (area && typeof ResizeObserver !== 'undefined') {
+    textResizeObserver = new ResizeObserver(() => { void scrollTextToLatest(); });
+    textResizeObserver.observe(area);
+  }
+});
 
 function saveDraft() {
   if (!alive || authChanged.value || !owner || owner !== getAuthToken() || !draftKey()) return;
@@ -88,7 +183,8 @@ function restoreDraft() {
     const saved = JSON.parse(sessionStorage.getItem(draftKey()) || 'null');
     if (saved?.owner === owner) {
       draft.value = typeof saved.text === 'string' ? saved.text : '';
-      pendingInput = saved.pendingInput?.text && Array.isArray(saved.pendingInput.ids) ? saved.pendingInput : null;
+      pendingInput = typeof saved.pendingInput?.text === 'string' && (saved.pendingInput.text || saved.pendingInput.photo === true)
+        && Array.isArray(saved.pendingInput.ids) ? saved.pendingInput : null;
       error.value = pendingInput && typeof saved.error === 'string' ? saved.error : '';
     }
   } catch (_) { /* Server messages remain the source of truth. */ }
@@ -129,9 +225,11 @@ function acceptSession(value) {
   savePending.value = value.save_pending === true;
   if (pendingInput) {
     const saved = value.messages.some(message => message.role === 'user'
-      && !pendingInput.ids.includes(String(message.id)) && message.content === pendingInput.text);
-    if (saved) {
+      && !pendingInput.ids.includes(String(message.id)) && message.content === pendingInput.text
+      && (!pendingInput.photo || message.image_ids?.length));
+    if (saved && (!pendingInput.photo || !savePending.value)) {
       if (draft.value.trim() === pendingInput.text) draft.value = '';
+      if (pendingInput.photo) clearPhoto();
       pendingInput = null;
     }
   }
@@ -180,6 +278,7 @@ async function exclusive(action) {
 async function load() {
   return exclusive(async version => {
     loading.value = true;
+    error.value = '';
     if (sessionId.value) {
       await identify();
       if (!current(version)) return;
@@ -236,7 +335,8 @@ function selectInteraction(mode) {
   history.replaceState(history.state, '', url);
 }
 function begin(mode) {
-  if (legacyReadOnly.value || entryPreview.value || voiceSettling.value) return;
+  if (legacyReadOnly.value || entryPreview.value || voiceSettling.value || (showVoice.value && (selectedPhoto.value || checkingPhoto.value))) return;
+  if (entryChosen.value && ['text', 'voice'].includes(mode) && mode !== (textMode.value ? 'text' : 'voice')) return;
   return exclusive(async version => {
     error.value = '';
     if (mode === 'voice' || mode === 'text') { entryChosen.value = true; selectInteraction(mode); }
@@ -247,6 +347,7 @@ function begin(mode) {
     }
     try {
       if (speaking) {
+        connectingCall.value = true;
         voiceStarted.value = true;
         // Request permission in the click handler, before identity/model requests.
         await voice.prepareMicrophone();
@@ -286,6 +387,7 @@ function begin(mode) {
       throw cause;
     } finally {
       if (speaking && voicePhase.value !== 'connected') await voice.stop();
+      connectingCall.value = false;
     }
   });
 }
@@ -310,25 +412,14 @@ function pause({ unload = false } = {}) {
   paused.value = true; saveDraft();
   return voice.stop({ unload });
 }
-function switchMode() {
-  if (busy.value || voiceSettling.value) return;
-  return exclusive(async version => {
-    if (!(await pause()) || !current(version)) return;
-    const nextText = !textMode.value;
-    if (sessionId.value && !pendingReply.value && !savePending.value && !needsRefresh.value) {
-      await workflow.updateInterviewMode(sessionId.value, nextText ? 'text' : 'voice');
-      if (!current(version)) return;
-    }
-    selectInteraction(nextText ? 'text' : 'voice');
-    if (nextText) { resumeKind = null; resumeRequestId = null; }
-    error.value = '';
-  });
-}
 function refresh() {
   return exclusive(async version => {
     error.value = '';
     await identify();
-    if (current(version)) await sync(version);
+    if (current(version)) {
+      await sync(version);
+      if (current(version) && showTextChat.value && !pendingReply.value && !savePending.value && !needsRefresh.value) paused.value = false;
+    }
   });
 }
 function retry() {
@@ -353,11 +444,17 @@ function send() {
   if (!canSend.value) return;
   return exclusive(async version => {
     error.value = '';
-    const text = draft.value.trim();
-    pendingInput = { text, ids: messages.value.map(message => String(message.id)) };
+    const text = showVoice.value ? '' : draft.value.trim();
+    const photo = selectedPhoto.value;
+    photoError.value = '';
+    followLatest.value = true;
+    pendingInput = { text, ids: messages.value.map(message => String(message.id)), ...(photo ? { photo: true } : {}) };
     saveDraft();
     let submissionError;
-    try { await workflow.submitText(sessionId.value, text); }
+    try {
+      if (photo) await workflow.uploadInterviewPhoto(sessionId.value, photo, text);
+      else await workflow.submitText(sessionId.value, text);
+    }
     catch (cause) { submissionError = cause; authRequired.value = cause.status === 401; }
     if (!current(version)) { if (alive) needsRefresh.value = true; return; }
     // A failed response can still have saved the input. Read before offering
@@ -367,39 +464,70 @@ function send() {
     catch (cause) {
       if (current(version)) {
         authRequired.value = authRequired.value || cause.status === 401;
-        error.value = authRequired.value ? '登录状态已失效，文字已保留。' : '暂时无法确认保存结果，文字已保留，请先重新读取记录。';
+        error.value = authRequired.value ? (photo ? '登录状态已失效，请重新登录后核对图片。' : '登录状态已失效，文字已保留。')
+          : photo ? '暂时无法确认图片是否已发送，请先重新读取记录。' : '暂时无法确认保存结果，文字已保留，请先重新读取记录。';
       }
       return;
     }
     if (!current(version)) return;
     if (submissionError || pendingInput) {
-      error.value = pendingReply.value ? '文字已收到，回复尚未完成，请重试回复。'
-        : pendingInput ? '尚未确认这段文字已保存，请核对记录后再发送。' : '';
+      error.value = pendingReply.value ? `${photo ? '图片' : '文字'}已收到，回复尚未完成，请重试回复。`
+        : pendingInput ? photo ? (submissionError?.message || '尚未确认图片已保存，请核对记录后再发送。') : '尚未确认这段文字已保存，请核对记录后再发送。' : '';
       if (pendingReply.value && !pendingInput && submissionError?.code === 'MODEL_ACCOUNT_UNAVAILABLE') {
-        error.value = `文字已收到并保存。${submissionError.message}`;
+        error.value = `${photo ? '图片' : '文字'}已收到并保存。${submissionError.message}`;
       }
     }
     saveDraft();
   });
 }
+function returnToAcceptedFinish() {
+  if (!acceptedFinish || !alive || !pageVisible.value || authChanged.value
+      || acceptedFinish.owner !== owner || owner !== getAuthToken()
+      || acceptedFinish.sessionId !== sessionId.value) return false;
+  if (!acceptedFinish.navigated) {
+    acceptedFinish.navigated = true;
+    navigate(acceptedFinish.url);
+  }
+  return true;
+}
 async function finish() {
   if (!canFinish.value) return;
-  if (textMode.value) {
-    paused.value = true; saveDraft();
-    navigate(organizingUrl(sessionId.value, { storyId: targetStoryId.value || undefined }));
-    return;
-  }
+  endingCall.value = !textMode.value;
   return exclusive(async version => {
-    if (!(await pause()) || !current(version)) return;
-    await sync(version);
-    if (current(version) && !pendingReply.value && !savePending.value && !needsRefresh.value) {
-      navigate(organizingUrl(sessionId.value, { storyId: targetStoryId.value || undefined }));
+    error.value = '';
+    if (textMode.value) {
+      paused.value = true; saveDraft();
+    } else {
+      if (!(await pause()) || !current(version)) return;
+      await sync(version);
     }
+    if (!current(version) || pendingReply.value || savePending.value || needsRefresh.value) return;
+    const finishingSessionId = sessionId.value;
+    const finishingOwner = owner;
+    const result = await workflow.startBackgroundFinish(finishingSessionId);
+    // A visibility change cannot undo an accepted task. Retain its destination
+    // for the same account/session so returning never waits on the graph lock.
+    if (!alive || authChanged.value || owner !== finishingOwner || owner !== getAuthToken()
+        || sessionId.value !== finishingSessionId) return;
+    if (String(result?.session_id) !== finishingSessionId || !['running', 'completed'].includes(result?.status)) {
+      throw new Error(result?.error || (result?.status === 'conflict'
+        ? '原故事已有更新，讲述已保留，请返回故事查看后重试。'
+        : '尚未开始整理，讲述已保留，请重试。'));
+    }
+    acceptedFinish = { owner: finishingOwner, sessionId: finishingSessionId, navigated: false,
+      url: finishingHomeUrl(finishingSessionId, {
+        chapterId: result.selected_topic?.chapter_id || topic.value?.chapter_id || chapterId || undefined,
+        storyId: targetStoryId.value || undefined,
+      }) };
+    returnToAcceptedFinish();
+  }).finally(() => {
+    endingCall.value = false;
+    if (showTextChat.value && !acceptedFinish && !needsRefresh.value && !savePending.value && !pendingReply.value) paused.value = false;
   });
 }
 function endCall() {
-  if (voiceSettling.value || endingCall.value || callSummary.value?.open) return;
-  if (busy.value) {
+  if (!canEndCall.value || callSummary.value?.open) return;
+  if (connectingCall.value) {
     // Cancelling connection also invalidates late permission/session responses.
     generation++;
     void pause({ unload: true });
@@ -415,7 +543,7 @@ function endCall() {
       await sync(version);
     }
     if (!current(version) || pendingReply.value || savePending.value || needsRefresh.value) return;
-    // The organizing page starts generation on mount, so ask before navigating there.
+    // Ask before starting the background task; returning later does not finish it.
     callSummary.value?.showModal();
   }).finally(() => { endingCall.value = false; });
 }
@@ -440,6 +568,8 @@ function resultUrl() {
     : organizingUrl(sessionId.value, { storyId: targetStoryId.value || undefined });
 }
 function changedIdentity() {
+  clearPhoto(); photoPickerContext = null;
+  acceptedFinish = null;
   callSummary.value?.close();
   void voice.stop({ unload: true });
   generation++; authChanged.value = true; authRequired.value = false; paused.value = true;
@@ -453,15 +583,20 @@ function changedIdentity() {
 function hide() { callSummary.value?.close(); pageVisible.value = false; generation++; void pause({ unload: true }); if (sessionId.value) needsRefresh.value = true; }
 function show() {
   pageVisible.value = true;
+  if (returnToAcceptedFinish()) return;
   // Reconcile the stopped call when returning; reopening the microphone needs a click.
   void voice.stop().then(() => {
     if (!alive || !pageVisible.value || busy.value || authChanged.value) return;
+    if (returnToAcceptedFinish()) return;
     if (sessionId.value) void refresh();
     else void load();
   });
 }
 function visibility() { document.hidden ? hide() : show(); }
 onMounted(() => {
+  updateTextViewport();
+  window.addEventListener('resize', updateTextViewport);
+  window.visualViewport?.addEventListener('resize', updateTextViewport);
   document.addEventListener('visibilitychange', visibility);
   window.addEventListener('pagehide', hide);
   window.addEventListener('pageshow', show);
@@ -471,6 +606,11 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   saveDraft(); alive = false; generation++;
+  clearPhoto(); photoPickerContext = null;
+  window.removeEventListener('resize', updateTextViewport);
+  textResizeObserver?.disconnect();
+  window.visualViewport?.removeEventListener('resize', updateTextViewport);
+  acceptedFinish = null;
   voice.dispose();
   document.removeEventListener('visibilitychange', visibility);
   window.removeEventListener('pagehide', hide);
@@ -480,39 +620,80 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="prototype-interview" :class="{ 'is-call-screen': showVoice, 'is-entry-screen': showEntryChoice }" data-testid="connected-interview-page">
+  <main class="prototype-interview" :class="{ 'is-call-screen': showVoice, 'is-text-screen': showTextChat, 'is-text-compact': showTextChat && textViewportHeight < 520 }"
+    :style="showTextChat && textViewportHeight ? { '--connected-text-height': `${textViewportHeight}px` } : undefined" data-testid="connected-interview-page">
     <header class="prototype-interview-header">
-      <a class="prototype-interview-back" :class="{ 'connected-call-back': showVoice }" :href="back" :aria-label="backLabel" @click="pause({ unload: true })">
-        <svg v-if="showVoice || showEntryChoice" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
-        <template v-else><span aria-hidden="true">‹</span> {{ backLabel }}</template>
-      </a>
-      <span v-if="!showVoice && !showEntryChoice" class="prototype-interview-label">{{ targetStoryId ? '补充故事' : isGlobal ? '全局访谈' : entryPreview ? '章节访谈' : textMode ? '文字讲述' : '语音讲述' }}</span>
+      <PageBack class="prototype-interview-back" :href="back" @click="pause({ unload: true })">{{ backLabel }}</PageBack>
+      <span v-if="!showVoice && !showEntryChoice && !isGlobal" class="prototype-interview-label">{{ targetStoryId ? '补充故事' : entryPreview ? '章节访谈' : textMode ? '文字讲述' : '语音讲述' }}</span>
     </header>
     <section v-if="invalid || authChanged" class="prototype-interview-unavailable">
       <h1>{{ authChanged ? '请重新打开这段讲述' : '这个访谈入口暂时无法打开' }}</h1>
       <p v-if="error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p><a :href="back">{{ backLabel }}</a>
     </section>
     <template v-else-if="pageVisible">
-      <section v-if="showEntryChoice" class="connected-interview-choice" :aria-label="entryPreview ? '章节访谈暂未开放' : '选择访谈方式'" :aria-busy="loading || busy" data-testid="interview-entry-choice">
+      <section v-if="showEntryChoice" class="connected-interview-choice" :aria-label="entryPreview ? '章节访谈暂未开放' : '选择讲述方式'" :aria-busy="loading || busy" data-testid="interview-entry-choice">
         <div class="connected-interview-choice-copy">
-          <h1>{{ title }}</h1>
-          <p>{{ entryDescription }}</p>
+          <template v-if="openedFromStory">
+            <h1>{{ targetStoryTitle ? `补充《${targetStoryTitle}》` : '继续补充' }}</h1>
+            <p>选一种方式继续讲，整理后会更新这篇故事。</p>
+          </template>
+          <template v-else>
+            <h1>{{ title }}</h1>
+            <p>{{ entryDescription }}</p>
+          </template>
         </div>
         <div class="connected-interview-choice-buttons">
           <button v-for="entry in entryModes" :key="entry.mode" class="connected-interview-choice-button" :class="{ 'is-text-entry': entry.mode === 'text' }" type="button"
-            :disabled="entryPreview || loading || busy || voiceSettling" :data-testid="`start-${entry.mode}-interview`" @click="begin(entry.mode)">
+            :disabled="entryPreview || loading || busy || voiceSettling || (openedFromStory && !topic)" :data-testid="`start-${entry.mode}-interview`" @click="begin(entry.mode)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <template v-if="entry.mode === 'voice'"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 10v1a6 6 0 0 0 12 0v-1M12 17v4M9 21h6"/></template>
               <template v-else><path d="M5 4h14a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-6 4V5a1 1 0 0 1 1-1Z"/><path d="M8 8h8M8 12h5"/></template>
             </svg>
-            <span>{{ entry.mode === 'voice' ? '语音访谈' : '文字访谈' }}</span>
+            <span>{{ openedFromStory ? entry.label : entry.interviewLabel }}</span>
           </button>
         </div>
         <div v-if="error" class="connected-interview-choice-error">
           <p class="prototype-interview-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
-          <button v-if="!sessionId" class="prototype-interview-secondary" type="button" :disabled="busy" @click="load">{{ topicId ? '重新读取话题' : '重新读取章节' }}</button>
+          <button v-if="openedFromStory || !sessionId" class="prototype-interview-secondary" type="button" :disabled="busy" @click="load">{{ openedFromStory ? '重新读取故事' : topicId ? '重新读取话题' : '重新读取章节' }}</button>
         </div>
       </section>
+      <template v-else-if="showTextChat">
+        <section class="connected-text-topic">
+          <h1>{{ title }}</h1>
+          <p v-if="targetStoryId" class="connected-text-target" data-testid="supplement-target">补充《{{ targetStoryTitle || title }}》，整理后会更新这篇故事。</p>
+        </section>
+        <section ref="textMessages" class="connected-text-messages" aria-label="与小暖的对话" @scroll="trackTextScroll" @load.capture="scrollTextToLatest()">
+          <p v-if="loading" class="connected-text-status" role="status">正在读取讲述…</p>
+          <article v-for="message in messages" :key="message.id" class="connected-text-message" :class="message.role === 'user' ? 'is-user' : 'is-assistant'" data-testid="message">
+            <p class="connected-text-sender">{{ message.role === 'user' ? '我' : '小暖' }}</p>
+            <div class="connected-text-bubble">
+              <p v-if="message.content">{{ message.content }}</p>
+              <ConnectedInterviewPhoto v-for="(mediaId, index) in message.image_ids || []" :key="mediaId" :session-id="sessionId" :media-id="mediaId" :index="index" />
+            </div>
+            <span v-if="message.role === 'user'" class="connected-text-saved">{{ savePending ? '等待保存确认' : '已保存' }}</span>
+          </article>
+          <p v-if="busy && sessionId" class="connected-text-status" role="status">{{ selectedPhoto ? '正在发送图片，请稍候…' : '小暖正在回复，请稍候…' }}</p>
+        </section>
+        <button v-if="!followLatest" type="button" class="connected-text-latest" @click="scrollTextToLatest(true)">回到最新对话</button>
+        <footer class="connected-text-composer">
+          <p v-if="photoError" class="connected-text-error" role="alert">{{ photoError }}</p>
+          <p v-if="checkingPhoto" class="connected-text-status" role="status">正在读取照片…</p>
+          <p v-if="error" class="connected-text-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
+          <button v-if="pendingReply || savePending" type="button" class="connected-text-retry" :disabled="busy || loading" data-testid="retry-reply" @click="retry">{{ savePending ? '重试保存' : '重试回复' }}</button>
+          <button v-else-if="needsRefresh" type="button" class="connected-text-retry" :disabled="busy || loading" data-testid="refresh-interview" @click="refresh">重新读取记录</button>
+          <button v-else-if="paused && !busy && !loading" type="button" class="connected-text-retry" data-testid="start-text-interview" @click="begin('text')">{{ sessionId ? '继续写' : '重新开始文字讲述' }}</button>
+          <label for="connected-answer">写下您的回答</label>
+          <textarea id="connected-answer" v-model="draft" :disabled="busy || loading || paused || pendingReply || savePending || needsRefresh" rows="3" placeholder="想到哪里，就写到哪里…"></textarea>
+          <SelectedInterviewPhoto v-if="selectedPhoto" :file="selectedPhoto" :preview-url="photoPreview"
+            :disabled="busy || needsRefresh || savePending || pendingReply" @remove="removePhoto" />
+          <button type="button" class="connected-text-send" :disabled="!canSend" data-testid="send-answer" @click="send">{{ busy ? '正在发送…' : selectedPhoto ? draft.trim() ? '发送图片和文字' : '发送图片' : '发送这段文字' }}</button>
+          <div class="connected-text-secondary">
+            <button type="button" class="connected-text-upload" :disabled="!canChoosePhoto" data-testid="upload-photo" @click="choosePhoto">上传图片</button>
+            <button type="button" class="connected-text-finish" :disabled="!canFinish" data-testid="finish-interview" @click="finish">结束并整理</button>
+          </div>
+          <p v-if="hasNarration && !hasWrittenNarration && !selectedPhoto && !busy" class="connected-text-status">再补充一段文字回忆，就可以结束并整理。</p>
+        </footer>
+      </template>
       <template v-else>
         <section v-if="!showVoice" class="prototype-interview-topic">
           <p v-if="chapterTitle && topic" class="prototype-interview-chapter">{{ chapterTitle }}</p>
@@ -527,7 +708,9 @@ onBeforeUnmount(() => {
             <p class="connected-call-status" role="status">{{ callStatus }}</p>
           </div>
           <VoiceRing :state="ringState" :level="voiceLevel"/>
-          <div class="connected-call-caption" aria-live="polite" aria-atomic="true" data-testid="call-subtitle"><p v-if="voiceCaption">{{ voiceCaption }}</p></div>
+          <div class="connected-call-caption" aria-live="polite" aria-atomic="true" data-testid="call-subtitle">
+            <p v-if="pausedPhotoReply || voiceCaption">{{ pausedPhotoReply || voiceCaption }}</p>
+          </div>
         </section>
         <div v-else class="prototype-interview-voice is-topic-library">
           <p v-if="loading" role="status">正在读取讲述…</p>
@@ -544,24 +727,36 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <footer v-if="showVoice" class="prototype-interview-actions connected-call-actions">
+          <p v-if="photoError" class="prototype-interview-error" role="alert">{{ photoError }}</p>
+          <p v-if="checkingPhoto" role="status">正在读取照片…</p>
           <p v-if="error" class="prototype-interview-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
-          <div class="connected-call-controls">
-            <button class="connected-call-control is-pause" type="button" :disabled="busy || loading || voiceSettling"
+          <template v-if="selectedPhoto">
+            <SelectedInterviewPhoto :file="selectedPhoto" :preview-url="photoPreview"
+              :disabled="busy || needsRefresh || savePending || pendingReply" @remove="removePhoto" />
+            <button class="prototype-interview-action" type="button" :disabled="!canSend" data-testid="send-answer" @click="send">{{ busy ? '请稍候…' : '发送图片' }}</button>
+          </template>
+          <div class="connected-call-controls" :class="{ 'has-photo-control': pausedCall }">
+            <button class="connected-call-control is-pause" type="button" :disabled="busy || loading || voiceSettling || checkingPhoto || (!!selectedPhoto && !needsCallRecovery)"
               :data-testid="pendingReply || savePending ? 'retry-reply' : needsRefresh ? 'refresh-interview' : paused ? 'start-interview' : 'pause-interview'"
               @click="pendingReply || savePending ? retry() : needsRefresh ? refresh() : paused ? begin() : pause()">
               <span class="connected-call-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path v-if="pendingReply || savePending || needsRefresh || error" d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/>
-                <path v-else-if="paused && !busy" d="m9 5 10 7-10 7Z"/>
+                <path v-if="showCallRetry" d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/>
+                <path v-else-if="paused && !connectingCall" d="m9 5 10 7-10 7Z"/>
                 <path v-else d="M9 5v14M15 5v14"/>
               </svg></span>
-              <span>{{ pendingReply || savePending || needsRefresh || error ? '重试' : paused && !busy ? '继续' : '暂停' }}</span>
+              <span>{{ showCallRetry ? '重试' : paused && !connectingCall ? '继续' : '暂停' }}</span>
             </button>
-            <button ref="endCallButton" class="connected-call-control is-end" type="button" :disabled="voiceSettling || endingCall" data-testid="finish-interview" @click="endCall">
+            <button v-if="pausedCall" class="connected-call-control" type="button" :disabled="!canChoosePhoto" data-testid="upload-photo" @click="choosePhoto">
+              <span class="connected-call-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m4 17 5-5 4 4 3-3 5 5"/>
+              </svg></span>
+              <span>上传图片</span>
+            </button>
+            <button ref="endCallButton" class="connected-call-control is-end" type="button" :disabled="!canEndCall" data-testid="finish-interview" @click="endCall">
               <span class="connected-call-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13c5-5 13-5 18 0v4h-5v-4a12 12 0 0 0-8 0v4H3Z"/></svg></span>
-              <span>{{ endingCall ? '保存中' : busy && voicePhase !== 'connected' ? '取消' : '结束' }}</span>
+              <span>{{ endingCall ? '保存中' : connectingCall ? '取消' : '结束' }}</span>
             </button>
           </div>
-          <button v-if="paused && !busy && !voiceSettling" class="connected-call-text" type="button" data-testid="switch-interview-mode" @click="switchMode">改用文字</button>
         </footer>
         <footer v-else class="prototype-interview-actions">
           <p v-if="error" class="prototype-interview-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
@@ -580,10 +775,9 @@ onBeforeUnmount(() => {
             <button v-if="pendingReply || savePending" class="prototype-interview-action" type="button" :disabled="busy || loading" data-testid="retry-reply" @click="retry">{{ savePending ? '重试保存' : '重试回复' }}</button>
             <button v-else-if="needsRefresh" class="prototype-interview-action" type="button" :disabled="busy || loading" data-testid="refresh-interview" @click="refresh">重新读取记录</button>
             <div v-else-if="paused" class="connected-interview-entry-actions">
-              <button v-for="entry in entryModes" :key="entry.mode" class="prototype-interview-action" :class="{ 'is-text-entry': entry.mode === 'text' }" type="button" :disabled="busy || loading || voiceSettling" :data-testid="`start-${entry.mode}-interview`" @click="begin(entry.mode)">{{ entry.label }}</button>
+              <button v-for="entry in availableEntryModes" :key="entry.mode" class="prototype-interview-action" :class="{ 'is-text-entry': entry.mode === 'text' }" type="button" :disabled="busy || loading || voiceSettling" :data-testid="`start-${entry.mode}-interview`" @click="begin(entry.mode)">{{ entry.label }}</button>
             </div>
             <button v-else class="prototype-interview-action" type="button" :disabled="busy" data-testid="pause-interview" @click="pause">暂停</button>
-            <button v-if="!paused" class="prototype-interview-secondary" type="button" :disabled="busy || loading || voiceSettling" data-testid="switch-interview-mode" @click="switchMode">{{ textMode ? '改用语音' : '改用文字' }}</button>
             <button v-if="sessionId" class="prototype-interview-secondary" type="button" :disabled="!canFinish" data-testid="finish-interview" @click="finish">结束并整理</button>
             <p v-if="draft.trim()" class="prototype-topic-note-hint">发送这段文字后，就可以结束并整理。</p>
             <p v-else-if="sessionId" class="prototype-topic-note-hint">结束并整理后，会生成故事并更新传记。也可以先暂停，之后继续聊。</p>
@@ -592,6 +786,8 @@ onBeforeUnmount(() => {
         </footer>
       </template>
     </template>
+    <input v-if="showTextChat || showVoice" ref="photoInput" type="file" accept="image/*,.heic,.heif" hidden
+      aria-label="选择讲述图片" data-testid="photo-input" @change="selectPhoto">
   </main>
   <dialog v-if="showVoice" ref="callSummary" class="connected-call-summary" aria-labelledby="call-summary-title" aria-describedby="call-summary-description"
     data-testid="call-summary" @cancel.prevent="closeCallSummary" @click.self="closeCallSummary">
@@ -601,6 +797,7 @@ onBeforeUnmount(() => {
     <p id="call-summary-description">
       <template v-if="draft.trim()">还有一段文字草稿未发送，发送后就能生成传记。也可以先保留，下次继续。</template>
       <template v-else-if="!hasNarration">这次还没有保存的讲述，暂时无法生成传记。下次想聊时，可以继续这段讲述。</template>
+      <template v-else-if="!hasWrittenNarration">图片已保存。再讲几句照片里的回忆，就可以整理成传记。</template>
       <template v-else>讲述已保存，小暖可以帮您整理成故事，写进传记里。也可以先放一放，下次继续聊。</template>
     </p>
     <div class="connected-call-summary-actions">

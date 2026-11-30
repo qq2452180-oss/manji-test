@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted } from 'vue';
+import PageBack from '../components/PageBack.vue';
 import { getHome, getInterview } from '../lib/workflow-api.js';
 import { useWorkflowRead } from '../composables/workflow-read.js';
 import { biographyUrl, homeUrl, interviewUrl, loginUrl, organizingUrl, storyUrl } from '../lib/workflow-navigation.js';
@@ -18,7 +19,9 @@ onMounted(() => { document.title = '慢记 · 讲述记录'; });
 </script>
 <template>
   <main class="prototype-history" data-testid="connected-history-page">
-    <header class="prototype-history-header"><a :href="homeUrl()">‹ 返回人生轨迹</a></header>
+    <header class="prototype-history-header">
+      <PageBack :href="homeUrl()">返回人生轨迹</PageBack>
+    </header>
     <div class="prototype-history-content">
       <h1>{{ sessionId ? data?.selected_topic?.title || '讲述内容' : '讲述记录' }}</h1>
       <p v-if="loading" class="connected-notice" role="status">正在读取讲述…</p>
