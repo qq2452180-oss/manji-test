@@ -1,6 +1,7 @@
 """管理访谈会话的保存、恢复、用户归属和进程内锁。"""
 
 import base64
+from contextlib import contextmanager
 from threading import Lock
 from typing import Callable, Literal, get_args
 
@@ -66,6 +67,14 @@ class InterviewSessionManager:
     def require_saved(self, session_id: str) -> None:
         if self.sessions[session_id]["save_pending"]:
             raise InterviewError("会话尚未保存，请先重试", 409, session_id)
+
+    @contextmanager
+    def available_for_input(self, session_id: str, user_id: int):
+        """与实时通话争用同一把会话锁，读取历史仍可随时进行。"""
+        with self.get_or_restore_lock(session_id, user_id):
+            if self.sessions[session_id].get("seed_voice_active"):
+                raise InterviewError("实时通话进行中，请先暂停语音讲述", 409, session_id)
+            yield
 
     def save(self, session_id: str) -> None:
         """保存访谈暂停点；末条用户消息也落库，供模型失败后恢复并重试。"""
@@ -230,7 +239,8 @@ class InterviewSessionManager:
 def has_pending_input(state: WorkflowState) -> bool:
     """末条用户消息尚未获得 AI 回复时，只能重试，不能接收下一条输入。"""
     messages = state.get("messages", [])
-    return bool(messages and isinstance(messages[-1], HumanMessage))
+    return bool(messages and isinstance(messages[-1], HumanMessage)
+                and messages[-1].additional_kwargs.get("seed_turn_status") != "interrupted")
 
 
 def graph_config(session_id: str) -> dict:

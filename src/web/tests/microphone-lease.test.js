@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMicrophoneLease } from '../src/lib/microphone-lease.js';
-import { createRtc, preflightMicrophone, startMicrophoneMeter } from '../src/lib/realtime-web-rtc.js';
+import { createRtc, openMicrophone, preflightMicrophone, startMicrophoneMeter } from '../src/lib/realtime-web-rtc.js';
 
 const deferred = () => {
   let resolve, reject;
@@ -293,5 +293,15 @@ describe('RTC microphone handover', () => {
     await preflightMicrophone();
     expect(stream.getAudioTracks()[0].readyState).toBe('ended');
     expect(TRTC.create).not.toHaveBeenCalled();
+  });
+
+  it('allows WebSocket capture on a device without RTCPeerConnection', async () => {
+    vi.stubGlobal('RTCPeerConnection', undefined);
+    await expect(preflightMicrophone()).rejects.toMatchObject({ code: 'RTC_UNSUPPORTED' });
+    const stream = makeStream();
+    getUserMedia.mockResolvedValueOnce(stream);
+    await expect(openMicrophone({ requireRtc: false })).resolves.toBe(stream);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(globalThis.TRTC.isSupported).not.toHaveBeenCalled();
   });
 });

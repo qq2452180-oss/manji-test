@@ -17,6 +17,7 @@ from ..media import MediaService
 from ..story import StoryRepository, StoryVersionConflict
 from ..biography import BiographyService
 from .repository import InterviewSessionRepository
+from . import seed_voice
 from .memory_input import InterviewMemoryService, load_selected_topic
 from .session import (
     InterviewError, InterviewSessionManager, ResumeMode, graph_config, has_pending_input,
@@ -168,9 +169,11 @@ class InterviewService:
             snapshot = self.graph.get_state(graph_config(session_id))
             result = _build_session_response(session_id, snapshot.values)
             next_node = snapshot.next[0] if snapshot.next else result.get("next_node")
+            voice_active = self.sessions[session_id].get("seed_voice_active", False)
             if next_node == "interview":
                 if not snapshot.values.get("messages") or has_pending_input(snapshot.values):
-                    result["status"] = "reply_pending"
+                    # 通话中正在生成的回答无需重试。断线之后才提示恢复已存的转写。
+                    result["status"] = "voice_reply_in_progress" if voice_active else "reply_pending"
                 else:
                     next_node = None
             return {
@@ -179,11 +182,12 @@ class InterviewService:
                 "messages": serialize_messages(snapshot.values),
                 "next_node": next_node,
                 "save_pending": self.sessions[session_id]["save_pending"],
+                **({"voice_active": True} if voice_active else {}),
             }
 
     def resume(self, user_id: int, session_id: str) -> dict:
         """保留原问答，重新读取并替换画像、事件索引和故事资料。"""
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             self._require_voice_ready(session_id)
             try:
                 latest = deepcopy(self._memory_inputs.build(user_id))
@@ -209,7 +213,7 @@ class InterviewService:
     def update_mode(self, user_id: int, session_id: str, resume_mode: ResumeMode) -> dict:
         """保存用户明确选择的恢复模式，不修改图状态或触发访谈回复。"""
         validate_resume_mode(resume_mode)
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             self._require_voice_ready(session_id)
             try:
                 record = self._repository.update_mode(user_id, int(session_id), resume_mode)
@@ -224,7 +228,7 @@ class InterviewService:
         self, user_id: int, session_id: str, stream: BinaryIO, text: str = "",
     ) -> dict:
         """保存图片，再作为本轮用户输入交给同一个访谈节点。"""
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             self._session_manager.require_saved(session_id)
             snapshot = self.graph.get_state(graph_config(session_id))
             state = snapshot.values
@@ -239,13 +243,35 @@ class InterviewService:
         """提交文字，每次输入执行一轮访谈。"""
         if not text.strip():
             raise InterviewError("请输入文字或上传图片", 422)
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             return self._run_interview(session_id, text)
 
     def require_voice_ready(self, user_id: int, session_id: str) -> None:
         """通话准备／首次启动时核验实际图状态，不能只看上次数据库快照。"""
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             self._require_voice_ready(session_id)
+
+    def seed_voice_context(self, user_id: int, session_id: str, start: dict) -> dict:
+        with self._session_manager.available_for_input(session_id, user_id):
+            if self.sessions[session_id]["save_pending"]:
+                self._session_manager.save(session_id)
+            self._require_voice_ready(session_id)
+            context = seed_voice.voice_context(self._session_manager, session_id, start)
+            self.sessions[session_id]["seed_voice_active"] = True
+            return context
+
+    def release_seed_voice(self, user_id: int, session_id: str) -> None:
+        with self._session_manager.get_or_restore_lock(session_id, user_id):
+            self.sessions[session_id].pop("seed_voice_active", None)
+
+    def save_seed_turn(
+        self, user_id: int, session_id: str, key: str, transcript: str,
+        *, reply: str | None = None, interrupted: bool = False,
+    ) -> str:
+        with self._session_manager.get_or_restore_lock(session_id, user_id):
+            return seed_voice.save_turn(
+                self._session_manager, session_id, key, transcript, reply=reply, interrupted=interrupted,
+            )
 
     def submit_voice(
         self, user_id: int, session_id: str, text: str, *, timeout_seconds: float | None = None,
@@ -253,7 +279,7 @@ class InterviewService:
         """语音转写复用访谈图；桥接层按腾讯请求 ID 去重，成功只返回已保存回复。"""
         if not isinstance(text, str) or not text.strip():
             raise InterviewError("请输入有效的语音讲述", 422)
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             self._require_voice_ready(session_id)
             # 在腾讯等待上限内给出结果，为快照保存及网络传输预留时间。
             # ContextVar 随 LangGraph 执行上下文传播，不影响并发的文字请求。
@@ -271,7 +297,7 @@ class InterviewService:
 
     def retry(self, user_id: int, session_id: str) -> dict:
         """先补存失败的快照；仍有待回复输入时继续生成，不追加用户消息。"""
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             if self.sessions[session_id]["save_pending"]:
                 self._session_manager.save(session_id)
                 state = self.graph.get_state(graph_config(session_id)).values
@@ -283,6 +309,13 @@ class InterviewService:
                 snapshot.values.get("messages") and not has_pending_input(snapshot.values)
             ):
                 raise InterviewError("当前没有需要重试的回复", 409)
+            messages = snapshot.values.get("messages", [])
+            if messages and messages[-1].additional_kwargs.get("seed_turn_status") == "pending":
+                # 连接已释放；保留已确认的讲述，用户可以重连 Seed 或直接整理。
+                pending = messages[-1]
+                seed_voice.save_turn(self._session_manager, session_id,
+                                     pending.additional_kwargs["seed_turn_id"], pending.content, interrupted=True)
+                return _build_session_response(session_id, self.graph.get_state(graph_config(session_id)).values)
             opening = snapshot.values.get("opening_context", {})
             if not snapshot.values.get("messages") and opening.get("mode") == "first":
                 try:
@@ -297,7 +330,7 @@ class InterviewService:
 
     def finish(self, user_id: int, session_id: str, *, rebase: bool = False) -> dict:
         """用户要求成文后保存故事、更新记忆，并将故事融入传记。"""
-        with self._session_manager.get_or_restore_lock(session_id, user_id):
+        with self._session_manager.available_for_input(session_id, user_id):
             self._session_manager.require_saved(session_id)
             config = graph_config(session_id)
             snapshot = self.graph.get_state(config)
@@ -476,6 +509,8 @@ def _build_session_response(session_id: str, state: WorkflowState) -> dict:
             "status": "writing_pending",
             "next_node": next_node,
         }
+    if state["messages"][-1].additional_kwargs.get("seed_turn_status") == "interrupted":
+        return {**common, "status": "interview_interrupted", "next_node": None}
     if "assistant_text" in state:
         assistant_message_id = next((
             message.id for message in reversed(state.get("messages", []))

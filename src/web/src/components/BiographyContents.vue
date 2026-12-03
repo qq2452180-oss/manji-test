@@ -2,6 +2,7 @@
 import { nextTick, ref } from 'vue';
 
 const props = defineProps({ chapters: { type: Array, required: true } });
+const emit = defineEmits(['jump']);
 const dialog = ref(null);
 const currentId = ref('');
 const expandedId = ref('');
@@ -15,7 +16,13 @@ function chapterIsCurrent(chapter) {
 async function openContents() {
   // The current location is only displayed in the sheet, so measure it on open.
   const headings = props.chapters.flatMap(chapter => [chapter, ...chapter.sections]);
+  if (!headings.length) return;
   const firstHeading = document.getElementById(headings[0].id);
+  if (!firstHeading) {
+    currentId.value = headings[0].id;
+    dialog.value.showModal();
+    return;
+  }
   const readingLine = parseFloat(getComputedStyle(firstHeading).scrollMarginTop) + 1;
   const current = headings.findLast(heading => document.getElementById(heading.id).getBoundingClientRect().top <= readingLine);
   currentId.value = (current || headings[0]).id;
@@ -27,9 +34,7 @@ async function openContents() {
 
 function jumpTo(id) {
   dialog.value.close();
-  const heading = document.getElementById(id);
-  heading.focus({ preventScroll: true });
-  heading.scrollIntoView({ block: 'start' });
+  emit('jump', id);
 }
 </script>
 

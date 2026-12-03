@@ -1,0 +1,502 @@
+/* 传记页的书籍阅读样式：只作用于 /biography.html 与章节页，不改其他页面。 */
+.prototype-biography .book-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 80;
+  height: 2px;
+  pointer-events: none;
+  background: transparent;
+}
+.prototype-biography .book-progress i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--prototype-gold);
+  transition: width .15s linear;
+}
+
+/* ---------- 封面 ---------- */
+.prototype-biography .book-cover-hero {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 44px;
+  align-items: center;
+  width: min(100%, 720px);
+  margin: 24px auto 46px;
+  padding: 8px 0;
+}
+.prototype-biography .book-cover-art {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 300px;
+  padding: 24px 20px 20px 28px;
+  border: 1px solid rgba(86, 66, 45, .18);
+  border-radius: 3px 9px 9px 3px;
+  background: linear-gradient(135deg, #dcc7ad, #cdb192);
+  color: #4a3a2c;
+  box-shadow: 0 22px 40px rgba(70, 52, 36, .18), inset -8px 0 18px rgba(255, 255, 255, .12);
+  text-align: center;
+}
+.prototype-biography .book-cover-art::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 8px;
+  width: 4px;
+  border-left: 1px solid rgba(255, 255, 255, .45);
+  border-right: 1px solid rgba(65, 47, 30, .18);
+  background: rgba(78, 59, 39, .06);
+}
+.prototype-biography .book-cover-imprint {
+  font-size: 10px;
+  letter-spacing: .18em;
+  opacity: .72;
+}
+.prototype-biography .book-cover-art strong {
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.prototype-biography .book-cover-rings {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  margin: 8px 0;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  opacity: .55;
+}
+.prototype-biography .book-cover-rings::before,
+.prototype-biography .book-cover-rings::after {
+  content: "";
+  position: absolute;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.prototype-biography .book-cover-rings::before { inset: 10px; }
+.prototype-biography .book-cover-rings::after { inset: 20px; }
+.prototype-biography .book-cover-tag {
+  margin-top: auto;
+  font-size: 9px;
+  letter-spacing: .14em;
+  opacity: .72;
+}
+.prototype-biography .book-cover-kicker {
+  margin: 0 0 12px;
+  color: var(--prototype-gold);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .2em;
+}
+.prototype-biography .book-cover-copy h2 {
+  margin: 0 0 12px;
+  color: var(--prototype-ink);
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: clamp(26px, 3.2vw, 38px);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: .01em;
+}
+.prototype-biography .book-cover-lead {
+  margin: 0;
+  color: var(--prototype-muted);
+  font-size: 14px;
+  line-height: 1.9;
+}
+.prototype-biography .book-cover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 22px;
+}
+.prototype-biography .book-cover-stats {
+  color: var(--prototype-muted);
+  font-size: 11px;
+  letter-spacing: .04em;
+}
+.prototype-biography .book-cover-actions .prototype-library-button {
+  background: var(--prototype-gold);
+  color: var(--prototype-ink);
+}
+.prototype-biography .book-cover-actions .prototype-library-button:hover {
+  background: #a67a26;
+}
+
+/* ---------- 正文 ---------- */
+.prototype-biography .prototype-biography-draft {
+  width: min(100%, 660px);
+  margin: 0 auto;
+  padding-bottom: 80px;
+}
+.prototype-biography .prototype-biography-draft .prototype-draft-paragraph,
+.prototype-biography .prototype-biography-draft .prototype-draft-transition {
+  margin: 0;
+  color: var(--prototype-ink);
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: 18px;
+  line-height: 1.9;
+  letter-spacing: .01em;
+  text-align: justify;
+  text-indent: 2em;
+  text-justify: inter-ideograph;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.prototype-biography .biography-chapter-heading {
+  margin: 0 0 18px;
+  color: var(--prototype-ink);
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: clamp(28px, 3.2vw, 36px);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: .01em;
+  scroll-margin-top: 72px;
+}
+.prototype-biography .biography-chapter-heading::after {
+  content: "";
+  display: block;
+  width: 46px;
+  height: 2px;
+  margin-top: 18px;
+  background: var(--prototype-gold);
+}
+.prototype-biography .biography-section-heading {
+  margin: 1.8em 0 .7em;
+  color: var(--prototype-ink);
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.6;
+  scroll-margin-top: 72px;
+}
+.prototype-biography .biography-chapter-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 20px;
+}
+.prototype-biography .biography-chapter-bar h2 { margin: 0; }
+
+/* 章节之间留白，给“翻页”的停顿。 */
+.prototype-biography .book-chapter-start {
+  position: relative;
+  margin-top: 28vh;
+}
+.prototype-biography .book-chapter-start:first-of-type { margin-top: 0; }
+.prototype-biography .book-chapter-start::before {
+  content: "❦";
+  position: absolute;
+  top: -20vh;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--prototype-gold);
+  opacity: .5;
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 18px;
+  line-height: 1;
+}
+.prototype-biography .book-chapter-start:first-of-type::before { display: none; }
+
+/* 每章第一段首字下沉。 */
+.prototype-biography .book-chapter-start .book-dropcap {
+  text-indent: 0;
+}
+.prototype-biography .book-chapter-start .book-dropcap::first-letter {
+  float: left;
+  padding: .04em .1em 0 0;
+  color: var(--prototype-gold);
+  font-size: 3.1em;
+  font-weight: 600;
+  line-height: .86;
+}
+
+@media (max-width: 760px) {
+  .prototype-biography .book-cover-hero {
+    grid-template-columns: 1fr;
+    gap: 24px;
+    margin: 16px auto 30px;
+    text-align: center;
+  }
+  .prototype-biography .book-cover-art {
+    width: 190px;
+    min-height: 250px;
+    margin: 0 auto;
+    padding: 18px 16px 14px 22px;
+  }
+  .prototype-biography .book-cover-art strong { font-size: 23px; }
+  .prototype-biography .book-cover-copy h2 { font-size: 26px; }
+  .prototype-biography .book-cover-actions { justify-content: center; }
+  .prototype-biography .prototype-biography-draft { width: 100%; }
+  .prototype-biography .prototype-biography-draft .prototype-draft-paragraph,
+  .prototype-biography .prototype-biography-draft .prototype-draft-transition {
+    font-size: 17px;
+    line-height: 1.9;
+  }
+  .prototype-biography .book-chapter-start { margin-top: 22vh; }
+  .prototype-biography .book-chapter-start::before { top: -16vh; }
+}
+
+/* ---------- 封面页 / 阅读页两段式 ---------- */
+.prototype-biography .book-cover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 72px;
+  padding-top: env(safe-area-inset-top);
+}
+.prototype-biography .book-cover-header h1 {
+  margin: 0;
+  color: var(--prototype-ink);
+  font-size: calc(30px * var(--manji-text-scale, 1));
+  font-weight: 600;
+}
+.prototype-biography .book-cover-contents {
+  width: min(100%, 720px);
+  margin: 0 auto 48px;
+  padding-top: 16px;
+  border-top: 1px solid var(--prototype-rule);
+}
+.prototype-biography .book-cover-contents-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+.prototype-biography .book-cover-contents-head h2 {
+  margin: 0;
+  color: var(--prototype-ink);
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: 24px;
+  font-weight: 600;
+}
+.prototype-biography .book-cover-contents-head span {
+  color: var(--prototype-muted);
+  font-size: 11px;
+}
+.prototype-biography .book-toc-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 18px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--prototype-rule);
+  background: transparent;
+  color: var(--prototype-ink);
+  text-align: left;
+}
+.prototype-biography .book-toc-row:hover {
+  background: color-mix(in srgb, var(--prototype-action) 35%, transparent);
+}
+.prototype-biography .book-toc-row.is-current::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 16px;
+  bottom: 16px;
+  width: 3px;
+  background: var(--prototype-gold);
+}
+.prototype-biography .book-toc-num {
+  color: var(--prototype-gold);
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 20px;
+}
+.prototype-biography .book-toc-title {
+  display: block;
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.prototype-biography .book-toc-meta {
+  display: block;
+  margin-top: 4px;
+  color: var(--prototype-muted);
+  font-size: 11px;
+}
+.prototype-biography .book-toc-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--prototype-muted);
+}
+.prototype-biography .book-toc-mark {
+  color: var(--prototype-gold);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.prototype-biography .book-toc-arrow {
+  color: var(--prototype-muted);
+  font-size: 16px;
+}
+
+.prototype-biography .book-reading-page {
+  width: min(100%, 660px);
+  margin: 0 auto;
+  padding-bottom: 80px;
+}
+@keyframes bookTurn {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+.prototype-biography .book-reading-page.book-turn {
+  animation: bookTurn .34s ease;
+}
+
+/* ---------- 阅读工具栏 ---------- */
+.prototype-biography .book-reader-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 0;
+  background: color-mix(in srgb, var(--prototype-paper) 90%, transparent);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid color-mix(in srgb, var(--prototype-rule) 70%, transparent);
+  transition: transform .28s ease;
+}
+.prototype-biography .book-reader-bar.is-hidden {
+  transform: translateY(-100%);
+}
+.prototype-biography .book-bar-back {
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--prototype-muted);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.prototype-biography .book-bar-back:hover { color: var(--prototype-ink); }
+.prototype-biography .book-bar-title {
+  color: var(--prototype-ink);
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.prototype-biography .book-bar-progress {
+  flex: 1;
+  max-width: 220px;
+  height: 3px;
+  min-width: 60px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--prototype-rule);
+}
+.prototype-biography .book-bar-progress i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--prototype-gold);
+  transition: width .15s linear;
+}
+.prototype-biography .book-bar-percent {
+  min-width: 36px;
+  color: var(--prototype-muted);
+  font-size: 12px;
+  text-align: right;
+}
+.prototype-biography .book-bar-current {
+  color: var(--prototype-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.prototype-biography .book-bar-spacer { flex: 1; }
+.prototype-biography .book-bar-reveal {
+  position: fixed;
+  top: 12px;
+  right: 14px;
+  z-index: 50;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--prototype-rule);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--prototype-paper) 90%, transparent);
+  color: var(--prototype-muted);
+  font-size: 18px;
+  line-height: 1;
+  backdrop-filter: blur(8px);
+}
+.prototype-biography .book-bar-reveal:hover { color: var(--prototype-ink); }
+
+/* 目录改成右侧抽屉，跳转由页面接管。 */
+.prototype-biography .biography-contents-dialog {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(390px, 92vw);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--prototype-rule);
+  border-radius: 0;
+  background: var(--prototype-paper);
+  transform: translateX(100%);
+  transition: transform .26s ease;
+}
+.prototype-biography .biography-contents-dialog[open] { transform: none; }
+@starting-style {
+  .prototype-biography .biography-contents-dialog[open] { transform: translateX(100%); }
+}
+.prototype-biography .biography-contents-panel {
+  height: 100%;
+  max-height: none;
+  overflow: hidden;
+  padding: 22px 18px calc(18px + env(safe-area-inset-bottom));
+}
+.prototype-biography .biography-contents-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.prototype-biography .biography-contents-header {
+  flex: none;
+  padding-bottom: 12px;
+}
+
+
+@media (max-width: 760px) {
+  .prototype-biography .book-cover-header { min-height: 58px; }
+  .prototype-biography .book-cover-contents { margin-bottom: 32px; }
+  .prototype-biography .book-toc-row { grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; padding: 15px 2px; }
+  .prototype-biography .book-toc-title { font-size: 16px; }
+  .prototype-biography .book-toc-num { font-size: 17px; }
+  .prototype-biography .book-reader-bar { gap: 8px; min-height: 58px; padding: 8px 0; }
+  .prototype-biography .book-bar-title,
+  .prototype-biography .book-bar-current { display: none; }
+  .prototype-biography .book-bar-progress { max-width: none; }
+  .prototype-biography .book-bar-back { font-size: 13px; min-height: 40px; padding: 0 4px; }
+  .prototype-biography .book-bar-percent { min-width: 30px; }
+  .prototype-biography .book-bar-reveal { top: 10px; right: 10px; width: 38px; height: 38px; }
+  .prototype-biography .book-reading-page { width: 100%; }
+}
+.prototype-biography .book-cover-art {
+  width: 100%;
+  font-family: inherit;
+  cursor: pointer;
+}

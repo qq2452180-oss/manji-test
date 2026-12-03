@@ -1,0 +1,231 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSeedVoice } from '../src/lib/seed-voice.js';
+import { openMicrophone, stopMicrophoneStream } from '../src/lib/realtime-web-rtc.js';
+
+vi.mock('../src/lib/realtime-web-rtc.js', () => ({
+  openMicrophone: vi.fn(), stopMicrophoneStream: vi.fn(),
+}));
+
+let context, capture, socket, stream, track, sources, input;
+let onEvent, onAudioLevel, onError, voice;
+
+beforeEach(() => {
+  sources = [];
+  input = { connect: vi.fn(), disconnect: vi.fn() };
+  track = {};
+  stream = { getAudioTracks: () => [track] };
+  openMicrophone.mockResolvedValue(stream);
+  vi.stubGlobal('isSecureContext', true);
+  vi.stubGlobal('AudioContext', class {
+    constructor() {
+      context = this;
+      this.destination = {};
+      this.currentTime = 1;
+      this.audioWorklet = { addModule: vi.fn().mockResolvedValue() };
+      this.close = vi.fn().mockResolvedValue();
+    }
+    resume() { return Promise.resolve(); }
+    createMediaStreamSource() { return input; }
+    createBuffer(channels, size, rate) {
+      const samples = new Float32Array(size);
+      return { duration: size / rate, rate, getChannelData: () => samples };
+    }
+    createBufferSource() {
+      const source = { connect: vi.fn(), start: vi.fn(), stop: vi.fn(), disconnect: vi.fn() };
+      sources.push(source);
+      return source;
+    }
+  });
+  vi.stubGlobal('AudioWorkletNode', class {
+    constructor() {
+      capture = this;
+      this.port = { close: vi.fn() };
+      this.connect = vi.fn();
+      this.disconnect = vi.fn();
+    }
+  });
+  vi.stubGlobal('WebSocket', class {
+    constructor(url) {
+      socket = this;
+      this.url = url;
+      this.bufferedAmount = 0;
+      this.send = vi.fn();
+      this.close = vi.fn();
+    }
+    event(message) { this.onmessage({ data: JSON.stringify(message) }); }
+  });
+  onEvent = vi.fn(); onAudioLevel = vi.fn(); onError = vi.fn();
+  voice = createSeedVoice({ onEvent, onAudioLevel, onError });
+});
+
+afterEach(() => { voice.close(); vi.unstubAllGlobals(); socket = null; });
+
+async function open(options = { owner: 'legacy-token' }) {
+  await voice.prepareMicrophone();
+  const ready = voice.connect('41', options);
+  await Promise.resolve();
+  socket.onopen();
+  return { ready };
+}
+
+describe('浏览器实时语音连接', () => {
+  it('预授权只申请一次；同源握手只在首帧传公开登录标识与续播字段；ready 后才上传', async () => {
+    await Promise.all([voice.prepareMicrophone(), voice.prepareMicrophone()]);
+    expect(openMicrophone).toHaveBeenCalledExactlyOnceWith({ requireRtc: false });
+    const id = 'a'.repeat(64);
+    const { ready } = await open({ owner: 'cookie:' + id, resume_kind: 'home_return',
+      resume_request_id: 'r', resume_message_id: 'm', other: 'ignored' });
+    expect(socket.url).toBe('ws://localhost/api/interviews/41/voice/ws');
+    expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({
+      type: 'start', session_id: id, resume_kind: 'home_return', resume_request_id: 'r', resume_message_id: 'm',
+    });
+    expect(input.connect).not.toHaveBeenCalled();
+    const pcm = new ArrayBuffer(640);
+    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    socket.event({ type: 'ready' });
+    await ready;
+    expect(input.connect).toHaveBeenCalledWith(capture);
+    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    expect(socket.send).toHaveBeenLastCalledWith(pcm);
+    expect(onAudioLevel).toHaveBeenLastCalledWith(0.3);
+    expect(onEvent).toHaveBeenCalledWith({ type: 'ready' });
+  });
+
+  it('旧登录 token 只进首帧，PCM 按 24kHz 排队，interrupt 清空已排音频', async () => {
+    const { ready } = await open();
+    expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({ type: 'start', token: 'legacy-token' });
+    expect(socket.url).not.toContain('legacy-token');
+    socket.event({ type: 'ready' });
+    await ready;
+    const pcm = new ArrayBuffer(960);
+    new DataView(pcm).setInt16(0, -16384, true);
+    socket.onmessage({ data: pcm });
+    socket.onmessage({ data: pcm });
+    expect(sources[0].buffer.rate).toBe(24000);
+    expect(sources[0].buffer.getChannelData(0)[0]).toBe(-0.5);
+    expect(sources[1].start).toHaveBeenCalledWith(1.02);
+    socket.event({ type: 'interrupt' });
+    expect(sources.every(s => s.stop.mock.calls.length === 1)).toBe(true);
+    socket.onmessage({ data: pcm });
+    expect(sources[2].start).toHaveBeenCalledWith(1);
+  });
+
+  it('挂断立即释放声音资源并保留连接，直到收到最后字幕与停止确认', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    const stopped = voice.stop();
+    expect(voice.stop()).toBe(stopped);
+    expect(JSON.parse(socket.send.mock.lastCall[0])).toEqual({ type: 'stop' });
+    expect(context.close).toHaveBeenCalledOnce();
+    expect(stopMicrophoneStream).toHaveBeenCalledExactlyOnceWith(stream);
+    expect(capture.port.close).toHaveBeenCalledOnce();
+    expect(socket.close).not.toHaveBeenCalled();
+    const last = { type: 'caption', role: 'user', text: '最后一句' };
+    socket.event(last);
+    socket.event({ type: 'stopped' });
+    await stopped;
+    expect(onEvent).toHaveBeenCalledWith(last);
+    expect(socket.close).toHaveBeenCalledOnce();
+  });
+
+  it('挂断超时拒绝确认', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    vi.useFakeTimers();
+    const failed = expect(voice.stop()).rejects.toThrow('确认');
+    await vi.advanceTimersByTimeAsync(7000);
+    await failed;
+    expect(socket.close).toHaveBeenCalledOnce();
+  });
+
+  it('服务端主动正常停止会通知页面退出通话', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    socket.event({ type: 'stopped' });
+    expect(onEvent).toHaveBeenLastCalledWith({ type: 'stopped' });
+    expect(onError).not.toHaveBeenCalled();
+    expect(stopMicrophoneStream).toHaveBeenCalledOnce();
+    expect(socket.close).toHaveBeenCalledOnce();
+  });
+
+  it('等待保存期间断线，挂断操作拒绝且不报告保存成功', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    const stopped = voice.stop();
+    socket.onclose();
+    await expect(stopped).rejects.toThrow('尚未确认');
+    expect(onEvent).not.toHaveBeenCalledWith({ type: 'stopped' });
+  });
+
+  it('不安全页面、缺少工作线程、非法访谈编号均在打开麦克风前拒绝', async () => {
+    await expect(voice.connect('../1', { owner: 'legacy' })).rejects.toThrow('编号无效');
+    vi.stubGlobal('isSecureContext', false);
+    await expect(createSeedVoice().prepareMicrophone()).rejects.toThrow('HTTPS');
+    vi.stubGlobal('isSecureContext', true);
+    const close = vi.fn().mockResolvedValue();
+    vi.stubGlobal('AudioContext', class { constructor() { this.close = close; } });
+    await expect(createSeedVoice().prepareMicrophone()).rejects.toThrow('实时采音');
+    expect(close).toHaveBeenCalledOnce();
+    expect(openMicrophone).not.toHaveBeenCalled();
+  });
+
+  it('离开页面时尽力发送停止指令，无须等待确认', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    await voice.stop({ unload: true });
+    expect(JSON.parse(socket.send.mock.lastCall[0])).toEqual({ type: 'stop' });
+    expect(socket.close).toHaveBeenCalledOnce();
+  });
+
+  it('握手失败把 HTTP 状态交回拨号处，并释放麦克风', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'error', status: 403, message: '请重新登录' });
+    await expect(ready).rejects.toMatchObject({ status: 403, message: '请重新登录' });
+    expect(stopMicrophoneStream).toHaveBeenCalledWith(stream);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('运行中上行拥堵立即停止，错误只通知一次', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    socket.bufferedAmount = 1024 * 1024;
+    capture.port.onmessage({ data: { pcm: new ArrayBuffer(640), level: 0.5 } });
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0][0].message).toContain('网络');
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(stopMicrophoneStream).toHaveBeenCalledOnce();
+  });
+
+  it('授权等待中取消会立即结束准备，并在迟到的授权返回时释放设备', async () => {
+    let grant;
+    openMicrophone.mockReturnValueOnce(new Promise(resolve => { grant = resolve; }));
+    const waiting = voice.prepareMicrophone();
+    voice.close();
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+    grant(stream); await Promise.resolve();
+    expect(stopMicrophoneStream).toHaveBeenCalledExactlyOnceWith(stream);
+    expect(socket).toBeNull();
+  });
+});
+
+it.each([44100, 48000])('采音工作线程在 %d Hz 跨渲染块生成 20ms 的小端 PCM 帧', deviceRate => {
+  const worklet = readFileSync('src/lib/seed-voice-capture.js', 'utf8');
+  let Processor;
+  runInNewContext(worklet, {
+    sampleRate: deviceRate, AudioWorkletProcessor: class {}, registerProcessor: (_, Ctor) => { Processor = Ctor; },
+  });
+  const node = new Processor();
+  const frames = [];
+  node.port = { postMessage: frame => frames.push(frame) };
+  const samples = new Float32Array(deviceRate / 10).fill(-0.5);
+  for (let i = 0; i < samples.length; i += 128) node.process([[samples.subarray(i, i + 128)]]);
+  expect(frames).toHaveLength(5);
+  for (const { pcm, level } of frames) {
+    expect(pcm.byteLength).toBe(640);
+    expect(new DataView(pcm).getInt16(0, true)).toBe(-16384);
+    expect(level).toBeCloseTo(0.5);
+  }
+});

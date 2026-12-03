@@ -62,6 +62,8 @@ class BackgroundInterviewFinisher:
 
     @staticmethod
     def _validate(session_id, session):
+        if session.get("voice_active"):
+            raise InterviewError("请先暂停语音讲述，保存后再整理。", 409, session_id)
         if session.get("save_pending"):
             raise InterviewError("讲述尚未保存，请返回讲述页重试后再整理。", 409, session_id,
                                  code="INTERVIEW_SAVE_PENDING")

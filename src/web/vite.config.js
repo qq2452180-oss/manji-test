@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => {
     server: { proxy: { '/api': {
       target: process.env.MANJI_API_PROXY_TARGET || 'http://127.0.0.1:8003',
       changeOrigin: false,
+      ws: true,
     } } },
     build: {
       outDir: mode === 'html-static' ? 'dist-html' : 'dist',

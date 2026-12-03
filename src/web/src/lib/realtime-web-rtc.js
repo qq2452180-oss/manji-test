@@ -50,18 +50,18 @@ export function stopMicrophoneStream(stream) {
   stopStream(stream);
 }
 
-function browserEnvironment() {
+function browserEnvironment(requireRtc = true) {
   if (!globalThis.isSecureContext) {
     throw failure("RTC_INSECURE_CONTEXT", "请在本机使用 localhost、127.0.0.1，或通过 HTTPS 打开通话页面。");
   }
-  if (!globalThis.navigator?.mediaDevices?.getUserMedia || !globalThis.RTCPeerConnection) {
+  if (!globalThis.navigator?.mediaDevices?.getUserMedia || (requireRtc && !globalThis.RTCPeerConnection)) {
     throw failure("RTC_UNSUPPORTED", "当前浏览器不支持实时语音，请使用新版 Chrome 浏览器。");
   }
 }
 
 // Capture only: no SDK, connection, recording or upload is started here.
-export async function openMicrophone() {
-  browserEnvironment();
+export async function openMicrophone({ requireRtc = true } = {}) {
+  browserEnvironment(requireRtc);
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);

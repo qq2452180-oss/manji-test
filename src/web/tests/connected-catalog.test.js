@@ -391,14 +391,39 @@ describe('connected catalog and saved writing', () => {
     expect(wrapper.text()).not.toContain('第一段真实内容。');
   });
 
-  it('shows the contents button for a single chapter without sections', async () => {
+  it('shows a single chapter in the cover contents without sections', async () => {
     setAuthToken('test-owner');
     history.replaceState(null, '', '/web/biography.html');
     api.getBiography.mockResolvedValue({ body: '一、童年\n\n我记得的第一件事。', chapters: [] });
     const wrapper = mount(ConnectedLibraryPage);
     await flushPromises();
-    expect(wrapper.get('.biography-contents-trigger').text()).toBe('目录');
-    expect(wrapper.get('.biography-contents-label').text()).toBe('一、童年');
+    expect(wrapper.get('.book-toc-title').text()).toBe('童年');
+    expect(wrapper.get('.book-toc-row').text()).toContain('0 节');
+    expect(wrapper.find('.biography-contents-trigger').exists()).toBe(false);
+  });
+
+  it('shows a book cover and starts reading from the first chapter', async () => {
+    setAuthToken('test-owner');
+    history.replaceState(null, '', '/web/biography.html');
+    api.getBiography.mockResolvedValue({
+      body: '一、童年\n\n我记得的第一件事。\n\n（一）上学\n\n走路去学校。\n\n二、青年\n\n后来进城。',
+      updated_time: '2026-12-03T10:00:00.000001',
+    });
+    const wrapper = mount(ConnectedLibraryPage, { attachTo: document.body });
+    await flushPromises();
+    expect(wrapper.find('.book-cover-hero').exists()).toBe(true);
+    expect(wrapper.get('.book-cover-stats').text()).toBe('2 章 · 1 节');
+    expect(wrapper.get('.book-cover-actions button').text()).toBe('开始阅读');
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    await wrapper.get('.book-cover-actions button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.book-reader-bar').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="biography-manuscript"]').exists()).toBe(true);
+    expect(wrapper.find('.book-cover-contents').exists()).toBe(false);
+    expect(scroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+    delete Element.prototype.scrollIntoView;
+    wrapper.unmount();
   });
 
   it('edits a chapter with its sections and updates the contents after a successful save', async () => {
@@ -409,6 +434,8 @@ describe('connected catalog and saved writing', () => {
     const updatedTime = '2026-11-28T10:00:00.000001';
     api.getBiography.mockResolvedValue({ body: firstChapter + '\n\n' + secondChapter, updated_time: updatedTime });
     const wrapper = mount(ConnectedLibraryPage);
+    await flushPromises();
+    await wrapper.get('.book-cover-actions button').trigger('click');
     await flushPromises();
     await wrapper.findAll('button').find(button => button.text() === '修改本章').trigger('click');
     expect(wrapper.get('form input').element.value).toBe('童年');

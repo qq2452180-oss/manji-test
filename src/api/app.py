@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..common.tencent_rtc import TencentRtcProvider
 from ..common.tencent_sms import TencentSmsSender
+from ..common.volcengine_seed import SeedRealtimeProvider
 from ..langgraph.graph import build_graph
 from ..service.auth import AuthRepository, AuthService
 from ..service.auth.sms import SmsAuthService
@@ -28,6 +29,7 @@ from ..service.media.errors import MediaError
 from ..service.story import StoryRepository
 from ..service.biography import BiographyRepository, BiographyService
 from ..service.rtc import DirectRtcService
+from ..service.voice import SeedVoiceService
 from .auth.router import router as auth_router
 from .catalog.router import catalog_error, router as catalog_router
 from .health import ReadinessCheck, router as health_router
@@ -35,6 +37,7 @@ from .home.router import home_error, router as home_router
 from .interview.router import interview_error, media_error, router as interview_router
 from .rtc.config import load_rtc_provider
 from .rtc.router import router as rtc_router
+from .voice.router import router as voice_router
 
 SRC_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SRC_DIR.parent
@@ -44,6 +47,7 @@ def create_app(
     *, database_url: str | None = None,
     media_directory: Path | None = None, max_photo_bytes: int = 10 * 1024 * 1024,
     rtc_provider: TencentRtcProvider | None = None,
+    seed_provider: SeedRealtimeProvider | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -84,6 +88,8 @@ def create_app(
         provider = rtc_provider if rtc_provider is not None else load_rtc_provider()
         # RTC 仅使用进程内存（单实例、单 worker）；消息仍由现有访谈服务保存。
         app.state.rtc = DirectRtcService(provider, app.state.interview) if provider is not None else None
+        seed = seed_provider if seed_provider is not None else SeedRealtimeProvider.from_env()
+        app.state.seed_voice = SeedVoiceService(seed, app.state.interview) if seed is not None else None
         try:
             yield
         finally:
@@ -103,6 +109,7 @@ def create_app(
     app.include_router(home_router)
     app.include_router(interview_router)
     app.include_router(rtc_router)
+    app.include_router(voice_router)
 
     @app.get("/", include_in_schema=False)
     def web_index():
