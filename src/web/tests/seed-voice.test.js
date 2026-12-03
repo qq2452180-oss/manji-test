@@ -136,7 +136,7 @@ describe('浏览器实时语音连接', () => {
     socket.event({ type: 'ready' }); await ready;
     vi.useFakeTimers();
     const failed = expect(voice.stop()).rejects.toThrow('确认');
-    await vi.advanceTimersByTimeAsync(7000);
+    await vi.advanceTimersByTimeAsync(13000);
     await failed;
     expect(socket.close).toHaveBeenCalledOnce();
   });

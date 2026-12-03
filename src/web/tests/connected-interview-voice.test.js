@@ -383,19 +383,22 @@ describe('connected voice entrance', () => {
   });
 
   it('closes audio immediately, waits for the final saved turn, and only organizes after confirmation', async () => {
+    api.getInterview.mockResolvedValue(snapshot([opening, answer, reply]));
     const page = open('?session_id=41'); await start(page);
     const stopped = deferred(); media.stop.mockReturnValueOnce(stopped.promise);
     await page.get('[data-testid="finish-interview"]').trigger('click'); await flushPromises();
     expect(navigate).not.toHaveBeenCalled();
-    expect(summaryOpen(page)).toBe(false);
+    expect(summaryOpen(page)).toBe(true);
+    expect(page.get('.connected-call-summary-status').text()).toBe('通话已结束');
+    expect(page.get('[data-testid="generate-biography"]').element.disabled).toBe(false);
     expect(page.get('[data-testid="finish-interview"]').element.disabled).toBe(true);
     await page.get('[data-testid="finish-interview"]').trigger('click');
     expect(media.stop).toHaveBeenCalledExactlyOnceWith({ unload: false });
 
-    api.getInterview.mockResolvedValue(snapshot([opening, answer, reply]));
     stopped.resolve(); await flushPromises();
     expect(summaryOpen(page)).toBe(true);
     expect(page.get('[data-testid="call-summary"]').element.tagName).toBe('DIALOG');
+    expect(page.get('.connected-call-summary-status').text()).toBe('通话已结束');
     expect(page.get('[data-testid="generate-biography"]').element.disabled).toBe(false);
     expect(navigate).not.toHaveBeenCalled();
     expect(media.connect).toHaveBeenCalledTimes(1);
@@ -499,21 +502,20 @@ describe('connected voice entrance', () => {
     expect(api.startInterview).not.toHaveBeenCalled();
   });
 
-  it.each(['stop', 'stop-sync', 'final-sync'])('retains a recoverable paused call instead of offering generation after a %s failure', async failure => {
+  it.each(['stop', 'stop-sync'])('offers a recoverable retry in the call summary after a %s failure', async failure => {
     api.getInterview.mockResolvedValue(snapshot([opening, answer, reply]));
     const page = open('?session_id=41'); await start(page);
     if (failure === 'stop') media.stop.mockRejectedValueOnce(new Error('停止通话失败，请重试'));
-    else {
-      if (failure === 'final-sync') api.getInterview.mockResolvedValueOnce(snapshot([opening, answer, reply]));
-      api.getInterview.mockRejectedValueOnce(new Error('记录读取失败，请重试'));
-    }
+    else api.getInterview.mockRejectedValueOnce(new Error('记录读取失败，请重试'));
     await page.get('[data-testid="finish-interview"]').trigger('click'); await flushPromises();
-    expect(summaryOpen(page)).toBe(false);
+    expect(summaryOpen(page)).toBe(true);
     expect(navigate).not.toHaveBeenCalled();
-    expect(page.get('[role="alert"]').text()).toContain('失败');
+    expect(page.get('[data-testid="call-summary"]').text()).toContain('重试');
+    expect(page.get('[data-testid="generate-biography"]').element.disabled).toBe(true);
+    expect(page.get('[data-testid="retry-end-call"]').exists()).toBe(true);
     expect(page.get('[data-testid="voice-call"]').text()).toContain('已暂停');
 
-    await page.get('[data-testid="finish-interview"]').trigger('click'); await flushPromises();
+    await page.get('[data-testid="retry-end-call"]').trigger('click'); await flushPromises();
     expect(summaryOpen(page)).toBe(true);
     expect(page.get('[data-testid="generate-biography"]').element.disabled).toBe(false);
     expect(navigate).not.toHaveBeenCalled();

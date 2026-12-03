@@ -4,7 +4,7 @@ import { openMicrophone, stopMicrophoneStream } from './realtime-web-rtc.js';
 import { normalizeId } from './workflow-api.js';
 
 const CONNECT_TIMEOUT = 30000;
-const STOP_TIMEOUT = 6000;
+const STOP_TIMEOUT = 12000;
 const MAX_SEND_QUEUE = 64000;
 const PLAYBACK_RATE = 24000;
 const MAX_PLAYBACK_SECONDS = 60;

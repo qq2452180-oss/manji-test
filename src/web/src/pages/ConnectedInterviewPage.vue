@@ -39,7 +39,7 @@ const photoInput = ref(null), selectedPhoto = ref(null), photoPreview = ref('');
 const checkingPhoto = ref(false), photoError = ref('');
 const textMessages = ref(null), followLatest = ref(true), textViewportHeight = ref(0);
 let photoPickerContext = null, photoSelection = 0, textResizeObserver;
-const callSummary = ref(null), endCallButton = ref(null), endingCall = ref(false);
+const callSummary = ref(null), endCallButton = ref(null), endingCall = ref(false), callSummaryError = ref('');
 const needsRefresh = ref(false), savePending = ref(false), authChanged = ref(false), authRequired = ref(false), pageVisible = ref(!document.hidden);
 const invalid = ref(['session_id', 'topic_id', 'chapter_id', 'story_id'].some(name => params.has(name) && !identifier(name)));
 const interviewScope = ref(!sessionId.value && !topicId.value && !chapterId && !targetStoryId.value ? 'global' : null);
@@ -65,6 +65,7 @@ const canFinish = computed(() => sessionId.value && !busy.value && !loading.valu
   && !voiceSettling.value
   && !checkingPhoto.value && !selectedPhoto.value && hasWrittenNarration.value);
 let alive = true, generation = 0, owner = getAuthToken(), pendingInput = null;
+let callSave = Promise.resolve(true);
 let completedStoryId = '', resumeKind = sessionId.value ? 'home_return' : null, resumeRequestId = null;
 let acceptedFinish = null;
 const current = version => alive && pageVisible.value && generation === version && !authChanged.value && (!owner || owner === getAuthToken());
@@ -99,6 +100,9 @@ const canSend = computed(() => !checkingPhoto.value && (showVoice.value ? canCho
 const needsCallRecovery = computed(() => pendingReply.value || savePending.value || needsRefresh.value);
 const showCallRetry = computed(() => needsCallRecovery.value || (error.value && !pausedCall.value));
 const canEndCall = computed(() => !voiceSettling.value && !endingCall.value && !checkingPhoto.value && !selectedPhoto.value && (!busy.value || connectingCall.value));
+const canGenerateSummary = computed(() => Boolean(sessionId.value) && !finished.value && !legacyReadOnly.value
+  && !authChanged.value && !draft.value.trim() && !checkingPhoto.value && !selectedPhoto.value
+  && hasWrittenNarration.value && !callSummaryError.value);
 const pausedPhotoReply = computed(() => {
   const latest = messages.value.at(-1);
   return pausedCall.value && latest?.role === 'assistant' && messages.value.at(-2)?.image_ids?.length ? latest.content : '';
@@ -262,7 +266,7 @@ async function exclusive(action) {
   if (owner && owner !== getAuthToken()) { changedIdentity(); return; }
   busy.value = true; authRequired.value = false;
   const version = generation;
-  try { await action(version); }
+  try { return await action(version); }
   catch (cause) { if (current(version)) { error.value = cause.message || '暂时无法完成，请重试。'; authRequired.value = cause.status === 401; } }
   finally {
     if (alive) {
@@ -535,24 +539,42 @@ function endCall() {
     return;
   }
   endingCall.value = true;
-  return exclusive(async version => {
+  callSummaryError.value = '';
+  // 先进入确认页，最后一轮在后台保存；确认按钮不灰，点了再等保存。
+  callSummary.value?.showModal();
+  callSave = exclusive(async version => {
     error.value = '';
-    if (!(await pause()) || !current(version)) return;
+    if (!(await pause()) || !current(version)) {
+      if (current(version)) callSummaryError.value = error.value || '最后一段讲述尚未保存，请重试。';
+      return false;
+    }
     if (sessionId.value) {
       needsRefresh.value = true;
       await sync(version);
     }
-    if (!current(version) || pendingReply.value || savePending.value || needsRefresh.value) return;
-    // Ask before starting the background task; returning later does not finish it.
-    callSummary.value?.showModal();
+    if (!current(version) || pendingReply.value || savePending.value || needsRefresh.value) {
+      if (current(version)) callSummaryError.value = error.value || '最后一段讲述尚未确认，请重试。';
+      return false;
+    }
+    return true;
   }).finally(() => { endingCall.value = false; });
+  return callSave;
+}
+function retryEndCall() {
+  callSummaryError.value = '';
+  callSummary.value?.close();
+  void endCall();
 }
 function closeCallSummary() {
   callSummary.value?.close();
   if (alive && pageVisible.value && !authChanged.value) endCallButton.value?.focus();
 }
-function generateBiography() {
-  if (!callSummary.value?.open || !canFinish.value || !current(generation)) return;
+async function generateBiography() {
+  if (!callSummary.value?.open || callSummaryError.value || !current(generation)) return;
+  let saved = false;
+  try { saved = await callSave; } catch { saved = false; }
+  if (!saved || !current(generation) || callSummaryError.value) return;
+  if (!canFinish.value) return;
   closeCallSummary();
   return finish();
 }
@@ -794,6 +816,7 @@ onBeforeUnmount(() => {
     <button class="connected-call-summary-close" type="button" aria-label="关闭，留在讲述页" data-testid="close-call-summary" @click="closeCallSummary">×</button>
     <p class="connected-call-summary-status">通话已结束</p>
     <h2 id="call-summary-title">要把这次讲述整理成传记吗？</h2>
+    <p v-if="callSummaryError" class="connected-call-summary-error" role="alert">{{ callSummaryError }}</p>
     <p id="call-summary-description">
       <template v-if="draft.trim()">还有一段文字草稿未发送，发送后就能生成传记。也可以先保留，下次继续。</template>
       <template v-else-if="!hasNarration">这次还没有保存的讲述，暂时无法生成传记。下次想聊时，可以继续这段讲述。</template>
@@ -801,8 +824,9 @@ onBeforeUnmount(() => {
       <template v-else>讲述已保存，小暖可以帮您整理成故事，写进传记里。也可以先放一放，下次继续聊。</template>
     </p>
     <div class="connected-call-summary-actions">
-      <button class="prototype-interview-action" type="button" :disabled="!canFinish" data-testid="generate-biography" @click="generateBiography">生成传记</button>
-      <button class="prototype-interview-secondary" type="button" :disabled="busy || voiceSettling" data-testid="chat-later" autofocus @click="chatLater">下次再说</button>
+      <button class="prototype-interview-action" type="button" :disabled="!canGenerateSummary" data-testid="generate-biography" @click="generateBiography">生成传记</button>
+      <button v-if="callSummaryError" class="prototype-interview-secondary" type="button" data-testid="retry-end-call" @click="retryEndCall">重试保存</button>
+      <button class="prototype-interview-secondary" type="button" :disabled="busy" data-testid="chat-later" autofocus @click="chatLater">下次再说</button>
     </div>
   </dialog>
 </template>
