@@ -17,6 +17,7 @@ TYPE_SESSION_UPDATE = "session.update"
 TYPE_SESSION_CLOSE = "session.close"
 TYPE_INPUT_AUDIO_BUFFER_APPEND = "input_audio_buffer.append"
 TYPE_INPUT_AUDIO_BUFFER_COMMIT = "input_audio_buffer.commit"
+TYPE_INPUT_IMAGE_BUFFER_APPEND = "input_image_buffer.append"
 TYPE_SPEECH_TEXT_BUFFER_APPEND = "speech_text_buffer.append"
 TYPE_SPEECH_TEXT_BUFFER_COMMIT = "speech_text_buffer.commit"
 TYPE_SPEECH_TEXT_BUFFER_REPLACEMENT_APPEND = "speech_text_buffer.replacement.append"
@@ -113,7 +114,7 @@ class RealtimeClient:
         if self.ws is None:
             raise RuntimeError("websocket is not connected")
         payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-        if event.get("type") != TYPE_INPUT_AUDIO_BUFFER_APPEND:
+        if event.get("type") not in (TYPE_INPUT_AUDIO_BUFFER_APPEND, TYPE_INPUT_IMAGE_BUFFER_APPEND):
             print(f"[send event] {payload}")
         async with self._write_lock:
             await self.ws.send(payload)
@@ -149,6 +150,7 @@ class RealtimeClient:
         extension = {
             "asr": {"extra": {}},
             "tts": {"extra": {}},
+            "video": {"frame_format": "JPEG", "frame_rate": self.cfg.video_fps},
             "dialog": {
                 "location": {
                     "longitude": 114.305556,
@@ -168,6 +170,16 @@ class RealtimeClient:
                 },
             },
         }
+        dialog = extension["dialog"]
+        if self.cfg.web_search_enabled:
+            dialog["extra"]["volc_websearch_type"] = "web_global_api"
+            dialog["extra"]["volc_websearch_api_key"] = self.cfg.web_search_api_key
+        if self.cfg.visual_search_enabled:
+            dialog["visual_search_config"] = {
+                "search_type": "web_global_api",
+                "search_api_key": self.cfg.visual_search_api_key,
+                "count": self.cfg.visual_search_count,
+            }
         return session, extension
 
     async def session_create(self) -> None:
@@ -216,6 +228,16 @@ class RealtimeClient:
 
     async def input_audio_commit(self) -> None:
         await self.send_event({"type": TYPE_INPUT_AUDIO_BUFFER_COMMIT, "event_id": self.new_event_id()})
+
+    async def input_image_append(self, jpeg_data: bytes, frame_id: str) -> None:
+        await self.send_event(
+            {
+                "type": TYPE_INPUT_IMAGE_BUFFER_APPEND,
+                "event_id": self.new_event_id(),
+                "image": base64.b64encode(jpeg_data).decode("ascii"),
+                "frame_id": frame_id,
+            }
+        )
 
     async def speech_text_append(self, speech_id: str, text: str) -> None:
         await self.send_event(

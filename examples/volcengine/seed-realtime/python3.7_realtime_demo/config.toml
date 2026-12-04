@@ -1,0 +1,50 @@
+# Seed Realtime demo 配置。
+# asr_format / tts_format 留空时使用代码默认值。
+# 推荐通过环境变量 VOLC_API_KEY 传入鉴权 Key，避免把 Key 写入配置文件。
+
+# 接口文档：https://www.volcengine.com/docs/6561/1816214?lang=zh
+[auth]
+# 可以留空并通过环境变量 VOLC_API_KEY 或 VOLCENGINE_SPEECH_API_KEY 传入。
+api_key = ""
+
+[search]
+# volc_search Function Calling 示例使用的搜索 Key；不使用该工具时可留空。
+api_key = ""
+
+[session]
+model = "1.3.0.0"
+instructions = "你是一个实时语音助手，请用自然、简洁的中文回答用户。"
+speaker = "zh_female_xiaohe_jupiter_bigtts"
+asr_format = ""
+tts_format = ""
+
+[video]
+# 默认开启摄像头并弹出预览窗口。没有摄像头、没有权限或没有 ffmpeg 时，只会降级为纯音频。
+enabled = false
+preview = true
+fps = 2
+preview_fps = 30
+capture_fps = 30
+pixel_format = "nv12"
+width = 720
+height = 1280
+camera_device = "0"
+ffmpeg_path = "ffmpeg"
+ffplay_path = "ffplay"
+# 如果不方便打开摄像头，可配置本地图片或图片目录作为 2 FPS 图像输入。
+image = ""
+image_dir = ""
+
+[web_search]
+# 默认关闭；开启后只使用 web_global_api。
+enabled = false
+api_key = ""
+
+[visual_search]
+# 默认关闭；开启后只使用 web_global_api，count 最大为 5。
+enabled = false
+api_key = ""
+count = 5
+
+[endpoint]
+url = "wss://openspeech.bytedance.com/api/v3/realtime"

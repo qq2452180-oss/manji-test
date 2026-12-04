@@ -283,6 +283,23 @@ def test_stop_after_new_pcm_waits_for_the_current_commit_acknowledgement(voice):
     assert messages(voice)[-2:] == [("user", "后来搬到了城里。"), ("assistant", "当时住在哪儿？")]
 
 
+def test_stop_timeout_keeps_the_last_asr_draft(voice, monkeypatch):
+    monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.2)
+    with connected(voice) as ws:
+        voice.provider.on_audio = [
+            event(ASR + "started", item_id="last"),
+            event(ASR + "delta", item_id="last", delta="我后来回了老家。"),
+        ]
+        ws.send_bytes(MIC)
+        receive_through(ws, "caption")
+        voice.provider.on_commit = [event("input_audio_buffer.committed")]
+        ws.send_json(event("stop"))
+        frames = receive_through(ws, "stopped")
+        assert all(m["type"] != "error" for m in frames)
+    assert voice.provider.commits == 1
+    assert messages(voice) == [("assistant", voice.opening), ("user", "我后来回了老家。")]
+
+
 @pytest.mark.parametrize(("closed", "expected_status"), [(True, 502), (False, 503)])
 def test_commit_receipt_without_final_asr_cannot_acknowledge_a_stop(voice, monkeypatch, closed, expected_status):
     monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.2)

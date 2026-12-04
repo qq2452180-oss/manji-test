@@ -4,10 +4,8 @@ import argparse
 import asyncio
 import base64
 import queue as thread_queue
-import random
 import signal
 import threading
-import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -37,6 +35,7 @@ from realtime_client import (
     TYPE_TRANSCRIPTION_STARTED,
     RealtimeClient,
 )
+from video import VideoSender
 
 try:
     import pyaudio
@@ -70,12 +69,16 @@ class DialogSession:
         # 麦克风采集 / 音频播放使用 daemon 线程，避免退出时阻塞解释器。
         self.mic_thread: Optional[threading.Thread] = None
         self.play_thread: Optional[threading.Thread] = None
+        self.video_sender: Optional[VideoSender] = None
+        self.video_task: Optional[asyncio.Task] = None
 
     async def start(self) -> None:
         if not self.is_audio_file_input:
             self.ensure_realtime_audio_supported()
         await self.client.connect()
         await self.client.session_create()
+        self.video_sender = VideoSender(self.client.cfg, self.client)
+        self.video_task = asyncio.create_task(self.video_sender.run())
         try:
             receiver = asyncio.create_task(self.receive_loop())
             if self.is_audio_file_input:
@@ -91,7 +94,6 @@ class DialogSession:
             else:
                 self.loop = asyncio.get_event_loop()
                 self.open_audio_devices()
-                await self.send_greeting()
                 self.start_audio_threads()
                 try:
                     await receiver
@@ -103,6 +105,14 @@ class DialogSession:
             self.audio_queue.put(None)
             self.join_audio_threads()
             self.cleanup_audio_devices()
+            if self.video_sender:
+                self.video_sender.stop()
+            if self.video_task:
+                self.video_task.cancel()
+                try:
+                    await self.video_task
+                except asyncio.CancelledError:
+                    pass
             await self.client.close()
             if self.output_audio:
                 self.output_audio_path.write_bytes(self.output_audio)
@@ -192,12 +202,6 @@ class DialogSession:
             except Exception:
                 break
 
-    async def send_greeting(self) -> None:
-        speech_id = str(uuid.uuid4())
-        await self.client.speech_text_append(speech_id, "你好，")
-        await self.client.speech_text_append(speech_id, "我是豆包")
-        await self.client.speech_text_commit(speech_id, "很高兴为你服务。")
-
     async def send_audio_file(self) -> None:
         path = Path(self.audio_file)
         data = path.read_bytes()
@@ -247,8 +251,6 @@ class DialogSession:
             self.is_user_querying = False
             transcript = event.get("transcript") or event.get("text")
             print(f"[ASR completed] item={event.get('item_id')} transcript={transcript}")
-            if random.randint(0, 99999) % 100 == 0:
-                asyncio.create_task(self.trigger_intervention())
 
         elif event_type == TYPE_TRANSCRIPTION_FAILED:
             print(f"[ASR failed] {event}")
@@ -297,10 +299,11 @@ class DialogSession:
                 print(f"[{event_type}] item_id={item.get('id')}")
 
         elif event_type == TYPE_RESPONSE_CANCELED:
+            clear_queue(self.audio_queue)
             print(f"[response.canceled] event_id={event.get('event_id')}")
 
         elif event_type == TYPE_RESPONSE_DONE:
-            print(f"[response.done] {event}")
+            print(f"[response.done] {response_done_summary(event)}")
 
         elif event_type == TYPE_ERROR:
             print(f"[error] {event.get('error')}")
@@ -310,21 +313,26 @@ class DialogSession:
             print(f"[unhandled event] type={event_type} {event}")
         return False
 
-    async def trigger_intervention(self) -> None:
-        self.is_sending_greeting = True
-        await asyncio.sleep(1)
-        print("hit replacement intervention, start sending...")
-        speech_id = str(uuid.uuid4())
-        await self.client.speech_text_replacement_append(speech_id, "这是干预回复，")
-        await self.client.speech_text_replacement_commit(speech_id, "我来帮你换个说法。")
-
-
 def clear_queue(q: "thread_queue.Queue") -> None:
     while True:
         try:
             q.get_nowait()
         except thread_queue.Empty:
             return
+
+
+def response_done_summary(event: dict) -> dict:
+    result = {}
+    usage = event.get("usage") or {}
+    if isinstance(usage, dict) and "total_tokens" in usage:
+        result["total_tokens"] = usage.get("total_tokens")
+    if "duration_details" in event:
+        result["duration_details"] = event.get("duration_details")
+    else:
+        response = event.get("response") or {}
+        if isinstance(response, dict) and "duration_details" in response:
+            result["duration_details"] = response.get("duration_details")
+    return result or event
 
 
 async def async_main() -> None:
@@ -337,7 +345,7 @@ async def async_main() -> None:
     if args.audio:
         cfg.asr_format = DEFAULT_PCM
     if not cfg.api_key:
-        raise RuntimeError("auth.api_key is required in config.toml")
+        raise RuntimeError("missing API key: set VOLC_API_KEY or fill [auth].api_key in config.toml")
     if cfg.tts_format == OGG_OPUS and not args.audio:
         raise RuntimeError("Python demo cannot play ogg_opus directly. Use tts_format = \"pcm_s16le\" for microphone mode.")
 

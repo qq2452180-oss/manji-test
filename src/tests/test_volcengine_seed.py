@@ -25,19 +25,25 @@ def sent_frames(socket):
 
 
 def test_seed_from_env(monkeypatch):
+    monkeypatch.delenv("VOLC_REALTIME_VOICE", raising=False)
     monkeypatch.setenv("VOLC_API_KEY", " ")
     assert SeedRealtimeProvider.from_env() is None
     monkeypatch.setenv("VOLC_API_KEY", " test-key ")
     provider = SeedRealtimeProvider.from_env()
     assert provider.api_key == "test-key"
     assert "test-key" not in repr(provider)
+    assert provider.voice == "zh_female_xiaohe_jupiter_bigtts"
+    monkeypatch.setenv("VOLC_REALTIME_VOICE", "  ")
+    assert SeedRealtimeProvider.from_env().voice == provider.voice
 
 
 def test_session_stream_and_close_with_pending_transcript(monkeypatch):
     final = {"type": "conversation.item.input_audio_transcription.completed", "transcript": "还有一句。"}
     closed = {"type": "session.closed"}
     socket = fake_upstream(monkeypatch, CREATED, final, closed)
-    provider = SeedRealtimeProvider("test-key")
+    monkeypatch.setenv("VOLC_API_KEY", "test-key")
+    monkeypatch.setenv("VOLC_REALTIME_VOICE", " custom-voice ")
+    provider = SeedRealtimeProvider.from_env()
     history = [{"role": "user", "text": "小时候"}, {"role": "assistant", "text": "在哪里？"}]
     pcm = bytes(range(32)) * 20
 
@@ -66,7 +72,7 @@ def test_session_stream_and_close_with_pending_transcript(monkeypatch):
         "instructions": "访谈",
         "audio": {
             "input": {"format": {"type": "pcm", "rate": 16000}},
-            "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": provider.voice},
+            "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": "custom-voice"},
         },
     }
     assert frames[0]["extension"]["dialog"]["dialog_context"] == history

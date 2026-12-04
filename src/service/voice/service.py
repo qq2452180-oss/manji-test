@@ -13,7 +13,7 @@ from ..interview import InterviewError
 from .turns import Turns
 
 ASR = "conversation.item.input_audio_transcription."
-STOP_TIMEOUT = 4.5  # 页面等待 stopped 的上限是 6 秒。
+STOP_TIMEOUT = 3.0  # 页面已先弹确认页；最多等 3 秒 final，超时用 ASR 草稿保存。
 
 
 class SeedVoiceService:
@@ -110,10 +110,17 @@ class _Call:
                     or not self.close_requested and self.audio_frames > self.confirmed_frames):
                 raise InterviewError("最后一段讲述尚未识别完成，请刷新后核对", 502)
             await self.flush(stopped=True)
-        except (SeedError, InterviewError, asyncio.CancelledError):
+        except (SeedError, InterviewError, asyncio.CancelledError) as exc:
             # An unanswered turn may have held later, already final ASR in the queue.
+            last = self.turns.pending[-1] if self.turns.pending else None
             with CancelScope(shield=True):
                 await self.flush(stopped=True, confirmed_only=True)
+            # 挂断超时但最后一轮已经从 final/草稿保存下来：按“已停止”返回，
+            # 让页面直接进入整理确认，不再要求用户点第二次挂断。
+            if (isinstance(exc, InterviewError) and exc.status_code == 503
+                    and last is not None and last not in self.turns.pending
+                    and last.transcript):
+                return
             raise
 
     async def drain(self, upstream):
@@ -287,6 +294,10 @@ class _Call:
     async def flush(self, *, stopped=False, confirmed_only=False):
         while self.turns.pending:
             turn = self.turns.pending[0]
+            if turn.transcript is None and confirmed_only and turn.draft.strip():
+                # 挂断时 final 可能还没到；先用已收到的 ASR 草稿保住这一轮，
+                # 避免用户点第二次或整段讲述丢失。
+                turn.transcript = turn.draft.strip()
             if turn.transcript is None:
                 if confirmed_only:
                     self.turns.pending.popleft()

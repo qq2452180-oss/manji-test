@@ -132,7 +132,8 @@ class SeedRealtimeProvider:
     @classmethod
     def from_env(cls) -> SeedRealtimeProvider | None:
         key = os.getenv("VOLC_API_KEY", "").strip()
-        return cls(api_key=key) if key else None
+        voice = os.getenv("VOLC_REALTIME_VOICE", "").strip() or cls.voice
+        return cls(api_key=key, voice=voice) if key else None
 
     @asynccontextmanager
     async def session(self, instructions: str, history: Sequence[dict]) -> AsyncIterator[SeedSession]:
