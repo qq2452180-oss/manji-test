@@ -8,6 +8,7 @@ const STOP_TIMEOUT = 12000;
 const MAX_SEND_QUEUE = 64000;
 const PLAYBACK_RATE = 24000;
 const MAX_PLAYBACK_SECONDS = 60;
+const AUDIO_RESUME_TIMEOUT = 4000;
 
 function deferred() {
   let resolve, reject;
@@ -36,10 +37,49 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
   let preparing, joining, stopping, timer, active = false, closed = false;
   let terminalError;
   let playbackEnd = 0;
+  let referenceResumeOpening = false;
+  let outputRecovery, pendingListening;
   const sources = new Set();
   const canceled = () => new DOMException('语音连接已取消。', 'AbortError');
 
+  function settleOutput(attempt, error) {
+    if (!attempt || outputRecovery !== attempt) return;
+    clearTimeout(attempt.timer);
+    clearTimeout(attempt.retry);
+    outputRecovery = null;
+    if (error) attempt.reject(error);
+    else attempt.resolve();
+  }
+
+  function ensureOutput(ctx) {
+    if (ctx.state === 'running') {
+      settleOutput(outputRecovery);
+      return Promise.resolve();
+    }
+    if (outputRecovery) return outputRecovery.promise;
+    const attempt = outputRecovery = deferred();
+    const unavailable = () => new Error('浏览器音频播放已中断，请点重试重新连接。');
+    // A native resume can remain pending through a device/OS interruption.
+    // Keep scheduled audio intact and share one recovery across all PCM chunks.
+    attempt.timer = setTimeout(() => settleOutput(attempt, ctx.state === 'running' ? null : unavailable()), AUDIO_RESUME_TIMEOUT);
+    attempt.promise.catch(error => { if (context === ctx && !closed && !stopping) finish(error); });
+    function resumed() {
+      if (outputRecovery !== attempt) return;
+      if (ctx.state === 'running') settleOutput(attempt);
+      else if (ctx.state === 'closed') settleOutput(attempt, unavailable());
+      else attempt.retry = setTimeout(resume, 500);
+    }
+    function resume() {
+      if (outputRecovery !== attempt) return;
+      try { ctx.resume().then(resumed, resumed); }
+      catch { resumed(); }
+    }
+    resume();
+    return attempt.promise;
+  }
+
   function clearPlayback() {
+    pendingListening = null;
     for (const source of sources) {
       source.onended = null;
       try { source.stop(); } catch { /* The scheduled clip may have just ended. */ }
@@ -67,6 +107,8 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
     }
     clearPlayback();
     if (context) {
+      context.onstatechange = null;
+      settleOutput(outputRecovery, canceled());
       context.close().catch(() => {});
       context = null;
     }
@@ -107,7 +149,10 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
         throw new Error('当前浏览器不支持实时采音，请升级浏览器。');
       }
       // Resume inside the original click gesture, before the permissions prompt.
-      const resumed = context.resume();
+      const ctx = context;
+      // Check the actual output state after acquiring the input device, even
+      // if this first resume succeeded before the permission prompt.
+      ctx.resume().catch(() => {});
       const module = context.audioWorklet.addModule(captureUrl);
       const microphone = openMicrophone({ requireRtc: false }).then(granted => {
         if (closed) { stopMicrophoneStream(granted); return; }
@@ -115,12 +160,16 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
         for (const track of stream.getAudioTracks()) {
           track.onended = () => finish(new Error('麦克风连接已中断，请重新开始讲述。'));
         }
+        ctx.onstatechange = () => {
+          if (!closed && !stopping && context === ctx) void ensureOutput(ctx);
+        };
+        return ensureOutput(ctx);
       });
-      Promise.all([resumed, module, microphone]).then(() => {
+      Promise.all([module, microphone]).then(() => {
         if (closed) return;
         input = context.createMediaStreamSource(stream);
         capture = new AudioWorkletNode(context, 'seed-voice-capture', {
-          channelCount: 1, channelCountMode: 'explicit', numberOfInputs: 1, numberOfOutputs: 1,
+          channelCount: 1, channelCountMode: 'explicit', numberOfInputs: 2, numberOfOutputs: 1,
           outputChannelCount: [1],
         });
         capture.onprocessorerror = () => finish(new Error('麦克风采音失败，请重新开始讲述。'));
@@ -140,6 +189,7 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
 
   function play(pcm) {
     if (!active) return;
+    if (context.state !== 'running') void ensureOutput(context);
     if (!(pcm instanceof ArrayBuffer) || !pcm.byteLength || pcm.byteLength % 2) {
       throw new Error('收到的语音分片格式无效。');
     }
@@ -154,8 +204,19 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);
+    // Feed the scheduled sound to the worklet as an echo reference only for
+    // the resume cue. Input 0 remains the live microphone throughout.
+    if (referenceResumeOpening) source.connect(capture, 0, 1);
     sources.add(source);
-    source.onended = () => { sources.delete(source); source.disconnect(); };
+    source.onended = () => {
+      if (!sources.delete(source)) return;
+      source.disconnect();
+      if (!sources.size && pendingListening && active) {
+        const event = pendingListening;
+        pendingListening = null;
+        onEvent(event);
+      }
+    };
     source.start(start);
     playbackEnd = start + buffer.duration;
   }
@@ -168,6 +229,7 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
     try {
       id = normalizeId(sessionId);
       frame = startFrame(options);
+      referenceResumeOpening = frame.resume_kind === 'pause_continue';
     } catch (error) { finish(error); return joining.promise; }
     prepareMicrophone().then(() => {
       if (closed) return;
@@ -195,7 +257,16 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
             input.connect(capture);
             active = true;
             joining.resolve();
+          } else if (event.type === 'speaking' || event.type === 'listening') {
+            if (!active) return;
+            if (event.type === 'listening') referenceResumeOpening = false;
+            if (event.type === 'listening' && sources.size) {
+              pendingListening = event;
+              return;
+            }
+            pendingListening = null;
           } else if (event.type === 'interrupt') {
+            referenceResumeOpening = false;
             clearPlayback();
           } else if (event.type === 'stopped') {
             if (!active && !stopping) throw new Error('语音连接在接通前已结束，请重试。');

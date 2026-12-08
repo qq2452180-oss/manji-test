@@ -23,10 +23,11 @@ beforeEach(() => {
       context = this;
       this.destination = {};
       this.currentTime = 1;
+      this.state = 'suspended';
+      this.resume = vi.fn(async () => { this.state = 'running'; });
       this.audioWorklet = { addModule: vi.fn().mockResolvedValue() };
       this.close = vi.fn().mockResolvedValue();
     }
-    resume() { return Promise.resolve(); }
     createMediaStreamSource() { return input; }
     createBuffer(channels, size, rate) {
       const samples = new Float32Array(size);
@@ -105,12 +106,142 @@ describe('浏览器实时语音连接', () => {
     socket.onmessage({ data: pcm });
     socket.onmessage({ data: pcm });
     expect(sources[0].buffer.rate).toBe(24000);
+    expect(sources[0].connect.mock.calls).toEqual([[context.destination]]);
     expect(sources[0].buffer.getChannelData(0)[0]).toBe(-0.5);
     expect(sources[1].start).toHaveBeenCalledWith(1.02);
     socket.event({ type: 'interrupt' });
     expect(sources.every(s => s.stop.mock.calls.length === 1)).toBe(true);
     socket.onmessage({ data: pcm });
     expect(sources[2].start).toHaveBeenCalledWith(1);
+  });
+
+  it.each(['listening', 'interrupt'])('仅把暂停续聊的开场音频接入回声参考，%s 后不再接入', async signal => {
+    const { ready } = await open({ owner: 'legacy-token', resume_kind: 'pause_continue', resume_message_id: '7' });
+    socket.event({ type: 'ready' }); await ready;
+    socket.event({ type: 'speaking' });
+    const pcm = new ArrayBuffer(960);
+    socket.onmessage({ data: pcm });
+    expect(sources[0].connect.mock.calls).toEqual([[context.destination], [capture, 0, 1]]);
+    expect(input.connect).toHaveBeenCalledWith(capture);
+    socket.event({ type: signal });
+    socket.event({ type: 'speaking' });
+    socket.onmessage({ data: pcm });
+    expect(sources[1].connect.mock.calls).toEqual([[context.destination]]);
+  });
+
+  it('获取麦克风改变音频状态时再次恢复，运行后才允许拨号', async () => {
+    let grant, resume;
+    openMicrophone.mockReturnValueOnce(new Promise(resolve => { grant = resolve; }));
+    const preparing = voice.prepareMicrophone();
+    expect(context.resume).toHaveBeenCalledOnce();
+    context.state = 'interrupted';
+    context.resume.mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
+    grant(stream); await Promise.resolve();
+    expect(context.resume).toHaveBeenCalledTimes(2);
+    expect(input.connect).not.toHaveBeenCalled();
+    context.state = 'running'; resume();
+    await preparing;
+  });
+
+  it('中断时只发起一次恢复，保留待播声音，最后一段结束后再提示小暖在听', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    const pcm = new ArrayBuffer(960);
+    socket.event({ type: 'speaking' });
+    socket.onmessage({ data: pcm });
+    let resume;
+    context.resume.mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
+    context.state = 'interrupted'; context.onstatechange();
+    socket.onmessage({ data: pcm });
+    socket.event({ type: 'listening' });
+    expect(context.resume).toHaveBeenCalledTimes(2);
+    expect(sources.every(source => source.stop.mock.calls.length === 0)).toBe(true);
+    context.state = 'running'; context.onstatechange(); resume(); await Promise.resolve();
+    sources[0].onended();
+    expect(onEvent).not.toHaveBeenCalledWith({ type: 'listening' });
+    sources[1].onended();
+    expect(onEvent).toHaveBeenLastCalledWith({ type: 'listening' });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('迟到的播放结束不覆盖新一轮说话、真正打断或主动停止', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    const queue = () => {
+      socket.onmessage({ data: new ArrayBuffer(960) });
+      socket.event({ type: 'listening' });
+      return sources.at(-1).onended;
+    };
+    const oldEnd = queue();
+    socket.event({ type: 'speaking' }); oldEnd();
+    expect(onEvent).toHaveBeenLastCalledWith({ type: 'speaking' });
+    const interruptedEnd = queue();
+    socket.event({ type: 'interrupt' }); interruptedEnd();
+    expect(onEvent).toHaveBeenLastCalledWith({ type: 'interrupt' });
+    const stoppedEnd = queue();
+    const stopped = voice.stop();
+    stoppedEnd(); socket.event({ type: 'listening' });
+    expect(onEvent).not.toHaveBeenCalledWith({ type: 'listening' });
+    socket.event({ type: 'stopped' }); await stopped;
+  });
+
+  it('系统没有恢复且不发状态事件时，收到音频仍会尝试恢复并在有界时间内提示重试', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    vi.useFakeTimers();
+    context.state = 'suspended';
+    context.resume.mockImplementationOnce(() => new Promise(() => {}));
+    socket.onmessage({ data: new ArrayBuffer(960) });
+    expect(context.resume).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0][0].message).toContain('重试');
+    expect(socket.close).toHaveBeenCalledOnce();
+  });
+
+  it('获取麦克风后系统不允许播放时，拨号会在有界时间内失败并释放设备', async () => {
+    vi.useFakeTimers();
+    openMicrophone.mockImplementationOnce(async () => {
+      context.state = 'interrupted';
+      context.resume.mockImplementation(() => new Promise(() => {}));
+      return stream;
+    });
+    const failed = expect(voice.connect('41', { owner: 'legacy' })).rejects.toThrow('重试');
+    await vi.advanceTimersByTimeAsync(5000); await failed;
+    expect(stopMicrophoneStream).toHaveBeenCalledWith(stream);
+    expect(socket).toBeNull();
+  });
+
+  it('音频设备暂时拒绝恢复，稍后再次恢复后仍然保留原来的播放', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    vi.useFakeTimers();
+    socket.onmessage({ data: new ArrayBuffer(960) });
+    context.state = 'interrupted';
+    context.resume.mockRejectedValueOnce(new Error('暂时占用'));
+    context.onstatechange();
+    await vi.advanceTimersByTimeAsync(650);
+    expect(context.state).toBe('running');
+    expect(sources[0].stop).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(socket.close).not.toHaveBeenCalled();
+  });
+
+  it('人工暂停后，迟到的状态事件、恢复回调和超时都不能重启通话', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    vi.useFakeTimers();
+    const lateStateChange = context.onstatechange;
+    let resume;
+    context.resume.mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
+    context.state = 'suspended'; lateStateChange();
+    const stopped = voice.stop();
+    lateStateChange(); resume();
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(context.resume).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
+    expect(socket.close).not.toHaveBeenCalled();
+    socket.event({ type: 'stopped' }); await stopped;
   });
 
   it('挂断立即释放声音资源并保留连接，直到收到最后字幕与停止确认', async () => {
