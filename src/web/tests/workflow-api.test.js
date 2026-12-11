@@ -165,6 +165,33 @@ describe('workflow identity', () => {
 });
 
 describe('workflow requests', () => {
+  it('reads numeric birth decades without attaching a session', async () => {
+    useMember();
+    fetch.mockResolvedValueOnce(response({ birth_decades: [60, 80] }));
+    await expect(api.getBirthDecades()).resolves.toEqual([60, 80]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/catalog/birth-decades', expect.objectContaining({
+      method: 'GET', credentials: 'omit', headers: { Accept: 'application/json' },
+    }));
+  });
+
+  it('rejects an empty list of birth decades so the user can retry', async () => {
+    fetch.mockResolvedValueOnce(response({ birth_decades: [] }));
+    await expect(api.getBirthDecades()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  });
+
+  it('reads the current profile and only sends edited fields in a session-bound PATCH', async () => {
+    useMember();
+    const profile = { real_name: '张华', birth_decade: 60, gender: 'female', occupation: '教师' };
+    fetch.mockResolvedValueOnce(response(profile)).mockResolvedValueOnce(response({ ...profile, real_name: null }));
+    expect(await api.getBasicInfo()).toEqual(profile);
+    expect(await api.updateBasicInfo({ real_name: null })).toEqual({ ...profile, real_name: null });
+    expect(fetch.mock.calls.map(([path, options]) => [path, options.method, options.headers['X-Manji-Session-Id']])).toEqual([
+      ['/api/me/basic-info', 'GET', memberSessionId],
+      ['/api/me/basic-info', 'PATCH', memberSessionId],
+    ]);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ real_name: null });
+  });
+
   it.each([
     [null, undefined, null],
     ['教师', null, null],
@@ -344,9 +371,40 @@ describe('workflow requests', () => {
   });
 });
 
-describe('workflow interview photos', () => {
+describe('workflow photos', () => {
   const photoResponse = (body, mime = body.type) => ({
     ok: true, status: 200, headers: { get: () => mime }, blob: async () => body,
+  });
+
+  it('saves a cover JPEG and reads it back using the current private session', async () => {
+    useMember();
+    const photo = new Blob(['cover'], { type: 'image/jpeg' });
+    const fields = { title: '故乡', subtitle: '记忆里的小巷', author_name: '林芳', color: 'pine' };
+    const cover = { ...fields, photo_url: '/api/biography/cover/photo' };
+    fetch.mockResolvedValueOnce(response(cover)).mockResolvedValueOnce(photoResponse(photo));
+    expect(await api.saveBiographyCover({ ...fields, photo })).toEqual(cover);
+    expect(await api.getBiographyCoverPhoto()).toBe(photo);
+    const [[url, upload], [photoUrl, read]] = fetch.mock.calls;
+    expect([url, upload.method, photoUrl, read.method]).toEqual(['/api/biography/cover', 'PUT', cover.photo_url, 'GET']);
+    for (const request of [upload, read]) {
+      expect(request).toMatchObject({ cache: 'no-store', headers: { 'X-Manji-Session-Id': memberSessionId } });
+    }
+    expect(upload.headers['Content-Type']).toBeUndefined();
+    expect(Object.fromEntries(upload.body)).toEqual({
+      ...fields, photo: expect.objectContaining({ name: 'cover.jpg', size: photo.size, type: photo.type }),
+    });
+  });
+
+  it('keeps the photo on text edits and only requests removal explicitly', async () => {
+    useMember();
+    fetch.mockResolvedValue(response({}));
+    const fields = { title: '故乡', color: 'sand', subtitle: null, author_name: null };
+    await api.saveBiographyCover(fields);
+    await api.saveBiographyCover({ ...fields, remove_photo: true });
+    const text = { ...fields, subtitle: '', author_name: '' };
+    expect(fetch.mock.calls.map(([, options]) => Object.fromEntries(options.body))).toEqual([
+      text, { ...text, remove_photo: 'true' },
+    ]);
   });
 
   it('uploads one photo with its exact text to the same interview using authenticated multipart', async () => {

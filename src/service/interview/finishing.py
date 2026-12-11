@@ -76,7 +76,9 @@ class BackgroundInterviewFinisher:
                          and session.get("next_node") in {"memory_update", "summary"})):
             raise InterviewError("这段旧讲述没有所属话题，原内容仍然保留。", 409, session_id,
                                  code="INTERVIEW_TOPIC_REQUIRED")
-        if not any(message.get("role") == "user" for message in session.get("messages", [])):
+        # 仅上传照片也有 user 消息，但没有讲述内容时无法成文。
+        if not any(message.get("role") == "user" and (message.get("content") or "").strip()
+                   for message in session.get("messages", [])):
             raise InterviewError("还没有保存的讲述，请先讲述后再整理。", 409, session_id,
                                  code="INTERVIEW_NARRATION_REQUIRED")
 

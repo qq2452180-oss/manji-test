@@ -13,6 +13,7 @@ from ...langgraph.state import WorkflowState
 from ...langgraph.node.interview_context import saved_interview_context, saved_interview_plan, is_global_interview
 from ...common.dialogue.message_ids import messages_from_context, messages_to_context
 from ..media import MediaService
+from ..media.errors import MediaError
 from ..story import StoryRepository
 from .repository import InterviewSessionRepository
 
@@ -76,8 +77,8 @@ class InterviewSessionManager:
                 raise InterviewError("实时通话进行中，请先暂停语音讲述", 409, session_id)
             yield
 
-    def save(self, session_id: str) -> None:
-        """保存访谈暂停点；末条用户消息也落库，供模型失败后恢复并重试。"""
+    def save(self, session_id: str) -> WorkflowState:
+        """保存访谈暂停点并返回本次写入所用的图状态。"""
         snapshot = self.graph.get_state(graph_config(session_id))
         if snapshot.next not in ((), ("interview",), ("writing",), ("memory_update",), ("summary",)):
             raise InterviewError("本轮尚未完成，不能保存暂停快照", 409)
@@ -92,12 +93,34 @@ class InterviewSessionManager:
                 finished=bool(snapshot.values.get("interview_finished")),
             )
         except psycopg.Error as exc:
-            raise InterviewError("会话保存失败，请重试", 503, session_id) from exc
+            raise InterviewError("会话保存失败，请重试", 503, session_id, code="INTERVIEW_SAVE_PENDING") from exc
         except ValueError as exc:
             raise InterviewError("会话消息编号无效，请重新载入访谈", 409, session_id) from exc
         if saved_record is None:
             raise InterviewError("会话不存在", 404)
         session["save_pending"] = False
+        return snapshot.values
+
+    def supplement_context(self, user_id, revision, topic):
+        """补充讲述沿用原访谈话题，模板改名或停用后也能继续。"""
+        initial = self._load_start_context(user_id) if self._load_start_context else {
+            'opening_context': {'mode': 'returning_without_summary', 'previous_story_id': None,
+                                'previous_story_summary': ''},
+            'interview_context': {},
+        }
+        context = initial['interview_context']
+        if not topic.get('chapter_title'):
+            stories = context.get('life_event_context', {}).get('stories', [])
+            title = next((story.get('chapter_title') for story in stories
+                          if story['story_id'] == revision['story_id']
+                          and story.get('chapter_id') == topic.get('chapter_id')), None)
+            if title:
+                topic = {**topic, 'chapter_title': title}
+        base = revision['base_story']
+        context.update(selected_topic=topic, supplement_story={
+            'story_id': revision['story_id'], 'title': base['title'], 'body': base['body'],
+        })
+        return initial
 
     # 恢复与归属：已有会话使用内存，缺失时才读取数据库。
 
@@ -117,22 +140,7 @@ class InterviewSessionManager:
                 source_context = saved_interview_context(source_messages) or {}
                 topic = source_context.get('selected_topic')
                 if isinstance(topic, dict):
-                    # 尚无首问快照时按新会话加载记忆；已有快照的恢复不重新读取。
-                    initial = self._load_start_context(record['user_id']) if self._load_start_context else {
-                        'opening_context': {'mode': 'returning_without_summary', 'previous_story_id': None,
-                                            'previous_story_summary': ''},
-                        'interview_context': {},
-                    }
-                    if not topic.get('chapter_title'):
-                        stories = initial['interview_context'].get('life_event_context', {}).get('stories', [])
-                        title = next((story.get('chapter_title') for story in stories
-                                      if story['story_id'] == revision['story_id']
-                                      and story.get('chapter_id') == topic.get('chapter_id')), None)
-                        if title:
-                            topic = {**topic, 'chapter_title': title}
-                    initial['interview_context'].update(selected_topic=topic, supplement_story={
-                        'story_id': revision['story_id'], 'title': base['title'], 'body': base['body'],
-                    })
+                    initial = self.supplement_context(record['user_id'], revision, topic)
             if not initial.get('interview_context', {}).get('selected_topic'):
                 raise InterviewError('会话尚无可恢复的暂停记录，请重新开始访谈', 409)
             state = {'user_id': record['user_id'], 'source_session_id': session_id,
@@ -168,6 +176,9 @@ class InterviewSessionManager:
             if not state["interview_finished"]:
                 image_urls = {}
                 for message in user_messages:
+                    # False 表示语音照片已经处理，仍不应进入文字模型的图片历史。
+                    if "voice_photo_pending" in message.additional_kwargs:
+                        continue
                     for media_id in message.additional_kwargs.get("media_ids", []):
                         if media_id not in image_urls:
                             image_urls[media_id] = self.load_photo_data_url(
@@ -235,11 +246,18 @@ class InterviewSessionManager:
         encoded_image = base64.b64encode(data).decode("ascii")
         return f"data:{mime_type};base64,{encoded_image}"
 
+    def load_voice_frame(self, session_id: str, media_id: int) -> bytes:
+        try:
+            return self._media.read_voice_frame(self.sessions[session_id]["user_id"], session_id, media_id)
+        except MediaError as exc:
+            raise InterviewError("无法读取讲述照片，请重新上传或稍后重试", 503, session_id) from exc
+
 
 def has_pending_input(state: WorkflowState) -> bool:
-    """末条用户消息尚未获得 AI 回复时，只能重试，不能接收下一条输入。"""
+    """已保存的语音照片和被打断的讲述都无需重试模型回复。"""
     messages = state.get("messages", [])
     return bool(messages and isinstance(messages[-1], HumanMessage)
+                and not messages[-1].additional_kwargs.get("voice_photo_pending")
                 and messages[-1].additional_kwargs.get("seed_turn_status") != "interrupted")
 
 

@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 
 from ...langgraph.llm import call_qwen
-from .repository import BiographyRepository
+from .photos import validate_photo_markers
+from .repository import BiographyRepository, BiographyVersionConflict
 
 
 class BiographyService:
@@ -17,6 +18,10 @@ class BiographyService:
         return self._repository.get(user_id)
 
     def update(self, user_id: int, body: str, expected_updated_time: datetime) -> dict:
+        current = self._repository.get(user_id)
+        if current is None or current["updated_time"] != expected_updated_time:
+            raise BiographyVersionConflict("传记已更新，请查看最新内容后再保存。")
+        validate_photo_markers(body, (photo["media_id"] for photo in current.get("photos", [])))
         return self._repository.save(user_id, body, expected_updated_time)
 
     def merge_story(self, user_id: int, story: Mapping) -> dict:
@@ -28,7 +33,10 @@ class BiographyService:
             raise ValueError("已保存故事缺少有效标题或正文")
 
         current = self._repository.prepare(user_id, story_id, revision_id=story.get("revision_id"))
-        raw = call_qwen([
+        photos = current.get("photos", [])
+        expected_ids = set(current.get("existing_photo_ids", []))
+        expected_ids.update(photo["media_id"] for photo in photos)
+        messages = [
             ("system", _load_merge_prompt()),
             ("user", json.dumps({
                 "existing_biography": current["body"],
@@ -39,9 +47,22 @@ class BiographyService:
                 },
                 "life_events": current["life_events"],
                 "story_index": current["story_index"],
+                **({"photos": photos} if photos else {}),
             }, ensure_ascii=False)),
-        ], json_output=True)
-        return self._repository.save(user_id, _parse_body(raw), current.get("updated_time"))
+        ]
+        body = _parse_body(call_qwen(messages, json_output=True))
+        try:
+            validate_photo_markers(body, expected_ids)
+        except ValueError as exc:
+            # 给模型一次纠正排版的机会。再次失败时交给既有的整理重试流程，保留旧稿。
+            markers = "、".join(f"[[photo:{media_id}]]" for media_id in sorted(expected_ids)) or "无"
+            correction = (
+                f"请重新输出完整传记。上一次配图格式有误：{exc}。"
+                f"正文应包含的全部照片标记为：{markers}。每个标记独立成段且只出现一次。"
+            )
+            body = _parse_body(call_qwen([*messages, ("user", correction)], json_output=True))
+            validate_photo_markers(body, expected_ids)
+        return self._repository.save(user_id, body, current.get("updated_time"))
 
 
 def _load_merge_prompt() -> str:

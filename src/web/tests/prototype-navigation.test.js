@@ -38,7 +38,7 @@ describe('prototype topic navigation', () => {
     expect(interview.text()).toContain(content.description);
     const back = interview.findAll('a').find(link => link.attributes('href') === prototypeHomeUrl(chapter.id));
     expect(back).toBeDefined();
-    expect(back.text()).toContain('返回人生轨迹');
+    expect(back.text()).toContain('返回访谈首页');
     history.replaceState(null, '', back.attributes('href'));
     interview.unmount();
     const returned = mount(PrototypeHomePage);
@@ -77,10 +77,10 @@ describe('prototype topic navigation', () => {
     expect(entry.element.tagName).toBe('A');
     expect(entry.attributes('href')).toBe('./interview.html?prototype=1');
     expect(home.find('.free-talk-link').exists()).toBe(false);
-    expect(home.get('h1').text()).toBe('人生轨迹');
-    expect(document.title).toBe('慢记 · 人生轨迹');
+    expect(home.get('h1').text()).toBe('人生访谈');
+    expect(document.title).toBe('慢记 · 访谈');
     expect(home.find('header a[href="./profile.html?prototype=1"]').exists()).toBe(false);
-    expect(home.get('[data-testid="prototype-nav"] [aria-current="page"]').text()).toBe('人生轨迹');
+    expect(home.get('[data-testid="prototype-nav"] [aria-current="page"]').text()).toBe('访谈');
     const href = entry.attributes('href');
     home.unmount();
     history.replaceState(null, '', href);

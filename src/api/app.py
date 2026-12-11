@@ -16,6 +16,7 @@ from ..common.volcengine_seed import SeedRealtimeProvider
 from ..langgraph.graph import build_graph
 from ..service.auth import AuthRepository, AuthService
 from ..service.auth.sms import SmsAuthService
+from ..service.basic_info import BasicInfoRepository
 from ..service.catalog import CatalogError, CatalogRepository, CatalogService
 from ..service.home import HomeError, HomeService
 from ..service.home.progress import TopicProgressRepository
@@ -28,9 +29,12 @@ from ..service.media import LocalMediaStorage, MediaRepository, MediaService
 from ..service.media.errors import MediaError
 from ..service.story import StoryRepository
 from ..service.biography import BiographyRepository, BiographyService
+from ..service.biography.cover import BiographyCoverService
 from ..service.rtc import DirectRtcService
 from ..service.voice import SeedVoiceService
 from .auth.router import router as auth_router
+from .basic_info.router import router as basic_info_router
+from .biography.router import router as biography_router
 from .catalog.router import catalog_error, router as catalog_router
 from .health import ReadinessCheck, router as health_router
 from .home.router import home_error, router as home_router
@@ -57,6 +61,7 @@ def create_app(
         accounts = AuthRepository(dsn)
         app.state.auth = AuthService(accounts)
         app.state.sms_auth = SmsAuthService(accounts, TencentSmsSender.from_env())
+        app.state.basic_info = BasicInfoRepository(dsn)
         app.state.catalog = CatalogService(CatalogRepository(dsn))
         root = media_directory or Path(
             os.getenv("MANJI_LANGGRAPH_MEDIA_DIRECTORY") or PROJECT_ROOT / "data" / "langgraph-media"
@@ -71,6 +76,7 @@ def create_app(
         profiles = ProfileRepository(dsn)
         events = LifeEventRepository(dsn)
         biographies = BiographyService(BiographyRepository(dsn))
+        app.state.covers = BiographyCoverService(dsn, app.state.media)
         app.state.home = HomeService(interviews, stories, progress=TopicProgressRepository(dsn),
                                      biography_service=biographies)
         app.state.interview = InterviewService(
@@ -104,6 +110,8 @@ def create_app(
     app.add_exception_handler(HomeError, home_error)
     app.add_exception_handler(CatalogError, catalog_error)
     app.include_router(auth_router)
+    app.include_router(basic_info_router)
+    app.include_router(biography_router)
     app.include_router(catalog_router)
     app.include_router(health_router)
     app.include_router(home_router)

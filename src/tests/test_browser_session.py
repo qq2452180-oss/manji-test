@@ -137,6 +137,23 @@ def test_sms_login_sets_only_cookie_and_public_id(client):
     assert "HttpOnly" in logged.headers["set-cookie"]
 
 
+def test_sms_member_identity_exposes_only_masked_phone(client, guest_database):
+    accounts = AuthRepository(guest_database)
+    sender = Mock(spec=TencentSmsSender)
+    client.app.state.auth = AuthService(accounts)
+    client.app.state.sms_auth = SmsAuthService(accounts, sender)
+    phone = "13800138000"
+    assert client.post("/api/auth/sms/send", json={"phone": phone}, headers=BROWSER).status_code == 200
+    code = sender.send_code.call_args.args[1]
+    login = client.post("/api/auth/sms/login", json={"phone": phone, "code": code}, headers=BROWSER)
+    assert login.status_code == 200
+    response = client.get("/api/auth/me", headers=bound(login.json()))
+    assert response.status_code == 200
+    assert response.json()["masked_phone"] == "138****8000"
+    assert phone not in response.text and "phone_e164" not in response.json()
+    assert response.headers["cache-control"] == "private, no-store"
+
+
 def test_legacy_member_exchange_is_bound_single_use_and_cannot_renew_cookie(client):
     assert client.post("/api/auth/register", json=CREDENTIALS).status_code == 201
     first = client.post("/api/auth/login", json=CREDENTIALS).json()

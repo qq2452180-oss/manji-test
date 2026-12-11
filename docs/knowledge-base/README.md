@@ -81,7 +81,7 @@
 
 | 资产 | 位置 | 现在怎么用 | 可以怎么用 |
 | --- | --- | --- | --- |
-| 50/60/70 后年代卷提纲（116/145 个话题） | `src/data/{50,60,70}.md` | 只在初始化时被 `templates.read_volumes()` 读去建章节和话题 | 拆成 `editorial/topic_guide`；年代背景描述另建 `domain/era_fact` |
+| 50/60/70 后年代卷提纲（分别为 117、145、123 个话题，共 385 个） | `src/data/{50,60,70}.md` | `src.tools.sync_topics` 将章节和话题导入数据库，运行时直接查库 | 拆成 `editorial/topic_guide`；年代背景描述另建 `domain/era_fact` |
 | 通用传记模板（8 章 40 项） | `src/common/biography_topic/biography.yaml` | 仅评测脚本读取 | 作为 `editorial` 的覆盖度参照 |
 | V2 话题库（30 话题 × 4 维度） | `src/common/biography_topic/topic.yaml` | 未进运行时 | 维度可转成检索用的“线索标签” |
 | 职业补题提示词 | `src/langgraph/prompt/catalog/occupation_topics.md` | 生成职业话题落库 | 职业常识卡的种子 |

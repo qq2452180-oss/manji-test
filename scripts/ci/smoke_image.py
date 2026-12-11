@@ -128,6 +128,46 @@ def check_database_backup(image, network, database, dsn):
           f'({len(expected)} migration records)', flush=True)
 
 
+def check_topic_sync(image, network, database, dsn):
+    python = ('run', '--rm', '--platform', 'linux/amd64', '--network', network,
+              '-e', 'DATABASE_URL=' + dsn, image, 'python', '-m')
+    schema = (*python, 'src.common.migrate')
+    topics = (*python, 'src.tools.sync_topics')
+    plan = json.loads(docker(*schema, 'plan').stdout)
+    assert plan['pending_versions'] and plan['topic_sync'] is True
+    print(docker(*topics, '--migrate').stdout.strip(), flush=True)
+    assert json.loads(docker(*schema, 'check').stdout)['schema_valid'] is True
+    assert json.loads(docker(*topics, '--plan').stdout)['needs_sync'] is False
+
+    # Compare to the release source so an omitted Markdown file cannot pass.
+    data_dir = Path(__file__).resolve().parents[2] / 'src' / 'data'
+    expected = {int(path.stem) for path in data_dir.glob('[0-9][0-9].md')}
+    psql = ('exec', database, 'psql', '-U', 'postgres', '-d', 'manji_smoke_test',
+            '-At', '-v', 'ON_ERROR_STOP=1', '-c')
+    query = """
+        SELECT DISTINCT c.birth_decade
+        FROM chapter c JOIN topic t ON t.chapter_id = c.id
+        WHERE c.is_enabled AND c.template_key IS NOT NULL
+          AND t.is_enabled AND t.source = 'template' AND t.template_key IS NOT NULL
+    """
+    rows = docker(*psql, query).stdout.splitlines()
+    available = {int(row) for row in rows}
+    assert expected and available == expected, f'Expected topic decades {expected}, found {available}'
+
+    # Simulate a previous release's topic text while its SQL ledger is current.
+    first_topic = "SELECT min(id) FROM topic WHERE template_key IS NOT NULL AND source = 'template'"
+    read_description = f'SELECT description FROM topic WHERE id = ({first_topic})'
+    expected_description = docker(*psql, read_description).stdout
+    docker(*psql, f"UPDATE topic SET description = description || ' [older text]' WHERE id = ({first_topic})")
+    assert json.loads(docker(*schema, 'plan').stdout)['pending_versions'] == []
+    assert json.loads(docker(*topics, '--plan').stdout)['needs_sync'] is True
+    print(docker(*topics).stdout.strip(), flush=True)
+    assert docker(*psql, read_description).stdout == expected_description
+    assert json.loads(docker(*topics, '--plan').stdout)['needs_sync'] is False
+    print(f'Schema and Markdown upgrade, content-only upgrade, and repeat plan: OK ({len(available)} decades)',
+          flush=True)
+
+
 def smoke(image, postgres_image):
     prefix = 'manji-ci-smoke-' + uuid.uuid4().hex[:10]
     network, database, app, media = (prefix + suffix for suffix in ('-net', '-pg', '-app', '-media'))
@@ -162,13 +202,7 @@ def smoke(image, postgres_image):
         else:
             raise RuntimeError('Temporary PostgreSQL startup timed out')
 
-        for command in ('init', 'check'):
-            result = docker(
-                'run', '--rm', '--platform', 'linux/amd64', '--network', network,
-                '-e', 'DATABASE_URL=' + dsn, image,
-                'python', '-m', 'src.common.migrate', command,
-            )
-            print(result.stdout.strip(), flush=True)
+        check_topic_sync(image, network, database, dsn)
         check_database_backup(image, network, database, dsn)
         created.append(('container', app))
         docker(

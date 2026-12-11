@@ -70,7 +70,7 @@ export function useConnectedVoice({ onSessionChange = async () => {}, onError = 
         void refresh(call).catch(error => { if (!settling.value) fail(call, error); });
         break;
       case 'error':
-        fail(call, Object.assign(new Error(event.message || '语音服务暂时不可用。'), { status: event.status }));
+        fail(call, Object.assign(new Error(event.message || '语音服务暂时不可用。'), { status: event.status, code: event.code }));
         break;
       case 'stopped':
         // An idle timeout can end a remote call before the user presses pause.
@@ -121,7 +121,7 @@ export function useConnectedVoice({ onSessionChange = async () => {}, onError = 
     return call.starting;
   }
 
-  function stop({ unload = false } = {}) {
+  function stop({ unload = false, refreshSession = true } = {}) {
     const call = active;
     resetMedia();
     phase.value = 'paused';
@@ -132,17 +132,17 @@ export function useConnectedVoice({ onSessionChange = async () => {}, onError = 
       void call.transport.stop({ unload: true }).catch(() => {});
       return Promise.resolve(false);
     }
-    return finish(call, false);
+    return finish(call, false, refreshSession);
   }
 
-  function finish(call, serverStopped) {
+  function finish(call, serverStopped, refreshSession = true) {
     if (call.stopping) return call.stopping;
     settling.value = true;
     call.stopping = (async () => {
       try {
         if (serverStopped) call.transport.close();
         else await call.transport.stop({ unload: false });
-        if (call.owner && current(call)) await refresh(call);
+        if (refreshSession && call.owner && current(call)) await refresh(call);
         return current(call);
       } catch (error) {
         fail(call, error);

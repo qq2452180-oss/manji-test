@@ -1,0 +1,23 @@
+page {
+  background: #faf6ee;
+  color: #342a22;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  font-size: 34rpx;
+  line-height: 1.6;
+}
+view, text, button, input, textarea, picker { box-sizing: border-box; }
+button { margin: 0; line-height: 1.45; font-size: inherit; }
+button::after { border: 0; }
+.screen { padding: 40rpx 32rpx 64rpx; }
+.title { font-size: 52rpx; font-weight: 700; line-height: 1.35; }
+.subtitle, .muted { color: #6a5b4d; }
+.subtitle { margin: 14rpx 0 30rpx; }
+.card { background: #fffdf8; padding: 32rpx; margin: 24rpx 0; border: 1px solid #e2d7c6; border-radius: 24rpx; }
+.row { display: flex; align-items: center; gap: 16rpx; }
+.primary, .secondary { min-height: 92rpx; padding: 22rpx 24rpx; border-radius: 18rpx; font-weight: 600; }
+.primary { color: #fff; background: #ba430f; }
+.secondary { color: #8c3617; background: #f8efe3; border: 1px solid #d5bda4; }
+button[disabled] { background: #e9e3da; color: #786f65; }
+.field { padding: 20rpx 24rpx; border: 1px solid #bfb19f; border-radius: 14rpx; background: #fffdf8; }
+input.field { height: 92rpx; }
+.error { color: #9f2c1c; margin: 20rpx 0; }

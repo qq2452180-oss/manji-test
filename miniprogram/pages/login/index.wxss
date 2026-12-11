@@ -1,0 +1,11 @@
+.login-page { padding-top: 90rpx; max-width: 860rpx; margin: 0 auto; }
+.login-page .subtitle { margin-bottom: 54rpx; }
+.login-page label { display: block; margin: 34rpx 0 12rpx; font-weight: 600; }
+.login-page .card label { margin-top: 0; }
+.code-row input { flex: 1; min-width: 0; }
+.code-row button { flex-shrink: 0; }
+.captcha-image { width: 240rpx; height: 86rpx; }
+.login-page .card .secondary { margin-top: 16rpx; }
+.submit { margin: 44rpx 0 16rpx; }
+.link { background: transparent; color: #8c3617; padding: 20rpx 12rpx; }
+.notice { margin-top: 20rpx; color: #4d5b3e; }

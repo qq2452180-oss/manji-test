@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import HomeTestPage from '../src/pages/HomeTestPage.vue';
+import catalogs from '../src/content/home-test-catalog.json';
 
 const storageKey = 'manji.home-test.selection.v1';
 let network;
@@ -21,6 +22,7 @@ describe('standalone home preview', () => {
   it('uses the real form and persists a fixed selection without login or API requests', async () => {
     let wrapper = mount(HomeTestPage);
     expect(wrapper.get('h1').text()).toBe('主人公资料');
+    expect(wrapper.findAll('[name="birth-decade"]').map(input => input.element.value)).toEqual(Object.keys(catalogs));
     expect(wrapper.get('[type="submit"]').element.disabled).toBe(true);
     expect(wrapper.find('input[name="gender"]:checked').exists()).toBe(false);
     await wrapper.get('input[value="70"]').setValue();
@@ -47,14 +49,16 @@ describe('standalone home preview', () => {
     wrapper.unmount();
   });
 
-  it('allows confirmation without choosing a gender', async () => {
+  it('requires a gender and occupation without asking for a name', async () => {
     const wrapper = mount(HomeTestPage);
     await wrapper.get('input[value="60"]').setValue();
-    expect(wrapper.get('[type="submit"]').element.disabled).toBe(false);
-    expect(wrapper.find('input[name="gender"]:checked').exists()).toBe(false);
+    expect(wrapper.get('[type="submit"]').element.disabled).toBe(true);
+    expect(wrapper.text()).not.toContain('姓名');
+    await wrapper.get('select[name="occupation"]').setValue('工人');
     await wrapper.get('form').trigger('submit'); await flushPromises();
-    expect(JSON.parse(sessionStorage.getItem(storageKey))).toMatchObject({ birthDecade: 60, occupation: null, gender: null });
-    expect(wrapper.get('.decade-current').text()).toBe('主人公：60 后');
+    expect(sessionStorage.getItem(storageKey)).toBeNull();
+    await wrapper.get('input[name="gender"][value="male"]').setValue();
+    expect(wrapper.get('[type="submit"]').element.disabled).toBe(false);
     expect(network).not.toHaveBeenCalled();
     wrapper.unmount();
   });
@@ -94,7 +98,7 @@ describe('standalone home preview', () => {
   });
 
   it('starts with an empty form when stored test data is invalid', () => {
-    sessionStorage.setItem(storageKey, JSON.stringify({ birthDecade: 80, occupation: '教师' }));
+    sessionStorage.setItem(storageKey, JSON.stringify({ birthDecade: -1, occupation: '教师' }));
     const wrapper = mount(HomeTestPage);
     expect(wrapper.find('form').exists()).toBe(true);
     expect(network).not.toHaveBeenCalled();

@@ -16,6 +16,8 @@
 !src/langgraph/**
 !src/service/
 !src/service/**
+!src/tools/
+!src/tools/sync_topics.py
 !src/web/
 !src/web/package.json
 !src/web/package-lock.json

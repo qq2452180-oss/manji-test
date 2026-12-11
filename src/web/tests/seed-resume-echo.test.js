@@ -19,7 +19,7 @@ function signal(seed, size = count) {
 function capture(mic, reference, deviceRate = rate, gap = () => false) {
   let Processor;
   runInNewContext(code, {
-    sampleRate: deviceRate, AudioWorkletProcessor: class {},
+    sampleRate: deviceRate, AudioWorkletProcessor: class { port = {}; },
     registerProcessor: (_, Ctor) => { Processor = Ctor; },
     Math, Float32Array, Float64Array, ArrayBuffer, DataView,
   });

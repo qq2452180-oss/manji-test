@@ -60,8 +60,7 @@ def assert_success(response, status=200):
 
 
 def new_story(client):
-    _, headers = new_user(client)
-    assert_success(client.put("/api/catalog/mine", headers=headers, json={"birth_decade": 70}))
+    _, headers = new_user(client, with_catalog=True)
     session = assert_success(client.post("/api/interviews", headers=headers, json={"topic_id": 1}), 201)
     session_id = session["session_id"]
     assert_success(client.post(f"/api/interviews/{session_id}/input", headers=headers, json={"text": ORIGINAL}))
@@ -174,6 +173,18 @@ def test_repeated_start_and_cold_restore_reuse_the_active_supplement(
         finished = assert_success(restarted.post(f"/api/interviews/{session_id}/finish", headers=headers))
         assert finished["story_id"] == story_id
         assert story_detail(restarted, headers, story_id)["active_supplement"] is None
+
+
+def test_retired_topic_can_only_be_used_to_supplement_the_original_story(guest_database, models, tmp_path):
+    with TestClient(app(guest_database, tmp_path)) as client:
+        headers, _, story_id = new_story(client)
+        original = story_detail(client, headers, story_id)["selected_topic"]
+        with psycopg.connect(guest_database) as connection:
+            connection.execute("UPDATE topic SET title = '新题名', is_enabled = FALSE WHERE id = 1")
+        assert client.post("/api/interviews", headers=headers, json={"topic_id": 1}).status_code == 422
+        session_id = start_supplement(client, headers, story_id)
+        session = assert_success(client.get(f"/api/interviews/{session_id}", headers=headers))
+        assert session["selected_topic"] == original
 
 
 def test_supplement_validates_owner_and_topic_before_creating_a_session(

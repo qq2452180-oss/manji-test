@@ -11,7 +11,7 @@ import { ApiError, getAuthToken, getCurrentUser, setAuthToken } from '../src/lib
 import * as api from '../src/lib/workflow-api.js';
 import { navigate } from '../src/lib/navigation.js';
 
-vi.mock('../src/lib/workflow-api.js', async importOriginal => ({ ...(await importOriginal()), getCatalog: vi.fn(), saveBirthDecade: vi.fn(), getHome: vi.fn(), getBiography: vi.fn(), saveBiography: vi.fn(), getChapter: vi.fn(), getInterview: vi.fn(), ensureIdentity: vi.fn(), getBackgroundFinish: vi.fn(), startBackgroundFinish: vi.fn() }));
+vi.mock('../src/lib/workflow-api.js', async importOriginal => ({ ...(await importOriginal()), getCatalog: vi.fn(), getBirthDecades: vi.fn(), getBasicInfo: vi.fn(), saveBirthDecade: vi.fn(), getHome: vi.fn(), getBiography: vi.fn(), saveBiography: vi.fn(), getChapter: vi.fn(), getInterview: vi.fn(), ensureIdentity: vi.fn(), getBackgroundFinish: vi.fn(), startBackgroundFinish: vi.fn() }));
 vi.mock('../src/lib/api.js', async importOriginal => ({ ...(await importOriginal()), getCurrentUser: vi.fn() }));
 vi.mock('../src/lib/navigation.js', () => ({ navigate: vi.fn() }));
 const catalog = { birth_decade: 60, chapters: [{ id: 8, title: '数据库中的章节', sort_order: 1, topics: [{ id: 19, chapter_id: 8, title: '数据库中的话题', description: '围绕小时候住处的生活展开。', sort_order: 1, section_title: '第一节 家族起点' }] }] };
@@ -19,6 +19,8 @@ const unauthorized = () => new ApiError('登录状态已失效，请重新登录
 beforeEach(() => {
   vi.resetAllMocks();
   api.getCatalog.mockResolvedValue(catalog);
+  api.getBirthDecades.mockResolvedValue([50, 60, 70]);
+  api.getBasicInfo.mockResolvedValue({ real_name: null, birth_decade: 60, gender: null, occupation: '教师' });
   api.getHome.mockResolvedValue({ unfinished_interview: null, stories: [], topic_progress: [] });
   api.ensureIdentity.mockResolvedValue({ user_id: '1', is_guest: false });
   api.getBackgroundFinish.mockImplementation(async session_id => ({ session_id, status: 'running', selected_topic: { title: '数据库中的话题' } }));
@@ -29,18 +31,19 @@ describe('connected catalog and saved writing', () => {
   it('reads the saved catalog and sends its IDs through the existing topic view', async () => {
     api.getCatalog.mockResolvedValueOnce({
       ...catalog,
-      chapters: [{ ...catalog.chapters[0], decade_title: '数据库中的卷名' }],
+      chapters: [{ ...catalog.chapters[0], decade_title: '1960—1969年' }],
     });
     const wrapper = mount(ConnectedHomePage);
     await flushPromises();
     const chapter = wrapper.get('[data-testid="chapter-8"]');
     expect(chapter.get('.chapter-topic-name').text()).toBe('数据库中的章节');
-    expect(chapter.get('.chapter-topic-decade').text()).toBe('数据库中的卷名');
+    expect(chapter.get('.chapter-topic-decade').text()).toBe('1960—1969年');
     expect(wrapper.text()).toContain('围绕小时候住处的生活展开。');
     expect(wrapper.get('details').element.open).toBe(true);
     expect(wrapper.get('.prototype-nav-xiaonuan').attributes('href')).toBe('./interview.html');
     expect(wrapper.text()).not.toContain('聊聊这一章');
     expect(wrapper.find('.decade-form').exists()).toBe(false);
+    expect(api.getBirthDecades).not.toHaveBeenCalled();
     expect(wrapper.find('.decade-current button').exists()).toBe(false);
     expect(api.getHome).not.toHaveBeenCalled();
     await wrapper.get('[data-testid="topic-19"]').trigger('click');
@@ -52,31 +55,31 @@ describe('connected catalog and saved writing', () => {
 
   it.each([
     [50, [
-      ['童年', '五十年代卷'], ['少年', '六十年代卷'], ['青年', '七十年代卷'],
-      ['三十岁前后', '八十年代卷'], ['四十岁前后', '九十年代卷'],
-      ['五十岁前后', '零零年代卷'], ['晚年生活', '一零年代至今卷'],
+      ['童年', '1950年代'], ['少年', '1960年代'], ['青年', '1970年代'],
+      ['三十岁前后', '1980年代'], ['四十岁前后', '1990年代'],
+      ['五十岁前后', '2000年代'], ['晚年生活', '2010年至今'],
     ]],
     [60, [
-      ['童年', '六十年代卷'], ['少年', '七十年代卷'], ['青年', '八十年代卷'],
-      ['三十岁前后', '九十年代卷'], ['四十岁前后', '零零年代卷'],
-      ['退休前后', '一零年代卷'], ['近些年', '二零年代卷'],
+      ['童年', '1960年代'], ['少年', '1970年代'], ['青年', '1980年代'],
+      ['三十岁前后', '1990年代'], ['四十岁前后', '2000年代'],
+      ['退休前后', '2010年代'], ['近些年', '2020年至今'],
     ]],
     [70, [
-      ['童年', '七十年代卷'], ['少年', '八十年代卷'], ['青年', '九十年代卷'],
-      ['三十岁前后', '零零年代卷'], ['四十岁前后', '一零年代卷'], ['近些年', '二零年代卷'],
+      ['童年', '1970年代'], ['少年', '1980年代'], ['青年', '1990年代'],
+      ['三十岁前后', '2000年代'], ['四十岁前后', '2010年代'], ['近些年', '2020年至今'],
     ]],
-  ])('shows each stage and volume for the %i cohort and opens the corresponding topic by ID', async (decade, expected) => {
+  ])('shows each stage and decade label for the %i cohort and opens the corresponding topic by ID', async (decade, expected) => {
     const chapters = cohortCatalogs[decade];
     api.getCatalog.mockResolvedValue({ birth_decade: decade, chapters });
     const page = mount(ConnectedHomePage);
     await flushPromises();
     const cards = page.findAll('[role="tab"]');
     expect(cards).toHaveLength(expected.length);
-    for (const [index, [stage, volume]] of expected.entries()) {
+    for (const [index, [stage, label]] of expected.entries()) {
       const card = cards[index];
       const chapter = chapters[index];
       expect(card.get('.chapter-topic-name').text()).toBe(stage);
-      expect(card.get('.chapter-topic-decade').text()).toBe(volume);
+      expect(card.get('.chapter-topic-decade').text()).toBe(label);
       await card.trigger('click');
       expect(card.attributes('aria-selected')).toBe('true');
       expect(new URLSearchParams(location.search).get('chapter_id')).toBe(chapter.id);
@@ -90,26 +93,52 @@ describe('connected catalog and saved writing', () => {
     }
   });
 
+  it('retries loading the birth decades and submits a newly registered cohort', async () => {
+    api.getCatalog.mockResolvedValue({ birth_decade: null, chapters: [] });
+    api.getBirthDecades.mockRejectedValueOnce(new Error('读取失败')).mockResolvedValueOnce([60, 80]);
+    api.saveBirthDecade.mockResolvedValueOnce({ ...catalog, birth_decade: 80 });
+    const page = mount(ConnectedHomePage);
+    await flushPromises();
+    expect(page.get('[role="alert"]').text()).toContain('读取失败');
+    await page.get('.connected-retry').trigger('click');
+    await flushPromises();
+    expect(page.findAll('[name="birth-decade"]').map(input => input.element.value)).toEqual(['60', '80']);
+    expect(page.text()).toContain('1980—1989');
+    await page.get('input[value="80"]').setValue();
+    await page.get('input[name="gender"][value="female"]').setValue();
+    await page.get('select[name="occupation"]').setValue('教师');
+    await page.get('form').trigger('submit');
+    await flushPromises();
+    expect(api.saveBirthDecade).toHaveBeenCalledWith(80, '教师', 'female');
+  });
+
   it('requires explicit confirmation, retains a failed gender selection, and locks the form after saving', async () => {
-    const saved = { ...catalog, gender: 'female' };
+    const saved = { ...catalog, gender: 'female', occupation: '教师' };
+    api.getBasicInfo.mockResolvedValue(saved);
     api.getCatalog.mockResolvedValueOnce({ birth_decade: null, chapters: [] }).mockResolvedValue(saved);
     api.saveBirthDecade.mockRejectedValueOnce(new Error('未能保存')).mockResolvedValueOnce(saved);
     const wrapper = mount(ConnectedHomePage);
     await flushPromises();
     expect(wrapper.find('input:checked').exists()).toBe(false);
     expect(wrapper.get('[type="submit"]').element.disabled).toBe(true);
-    expect(wrapper.get('[type="submit"]').text()).toBe('确认应进行讲述');
+    expect(wrapper.get('[type="submit"]').text()).toBe('确认并进入访谈');
+    expect(wrapper.find('input[name="real_name"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('姓名');
     expect(api.getHome).not.toHaveBeenCalled();
     await wrapper.get('input[value="60"]').setValue();
     await wrapper.get('input[name="gender"][value="female"]').setValue();
     expect(wrapper.find('[role="tablist"]').exists()).toBe(false);
+    await wrapper.get('form').trigger('submit');
     expect(api.saveBirthDecade).not.toHaveBeenCalled();
+    expect(wrapper.get('[type="submit"]').element.disabled).toBe(true);
+    await wrapper.get('select[name="occupation"]').setValue('教师');
+    expect(wrapper.get('[type="submit"]').element.disabled).toBe(false);
     await wrapper.get('form').trigger('submit'); await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).toContain('未能保存');
     expect(wrapper.get('input[name="birth-decade"]:checked').element.value).toBe('60');
     expect(wrapper.get('input[name="gender"]:checked').element.value).toBe('female');
     await wrapper.get('form').trigger('submit'); await flushPromises();
-    expect(api.saveBirthDecade.mock.calls).toEqual([[60, null, 'female'], [60, null, 'female']]);
+    expect(api.saveBirthDecade.mock.calls).toEqual([[60, '教师', 'female'], [60, '教师', 'female']]);
     expect(wrapper.get('summary').text()).toBe('第一节 家族起点');
     expect(wrapper.find('.decade-form').exists()).toBe(false);
     expect(wrapper.find('.decade-current button').exists()).toBe(false);
@@ -141,6 +170,7 @@ describe('connected catalog and saved writing', () => {
     expect(wrapper.get('[type="submit"]').text()).toBe('正在保存…');
     await wrapper.get('form').trigger('submit');
     expect(api.saveBirthDecade).toHaveBeenCalledTimes(1);
+    api.getBasicInfo.mockResolvedValue({ birth_decade: 60, gender: 'male', occupation: '教师' });
     complete(generating);
     await flushPromises();
     expect(wrapper.get('.decade-current').text()).toContain('60 后 · 男 · 教师');
@@ -168,13 +198,14 @@ describe('connected catalog and saved writing', () => {
     expect(wrapper.find('.decade-current button').exists()).toBe(false);
   });
 
-  it('restores gender and occupation and preserves both when retrying failed generation', async () => {
+  it('keeps edited profile details separate from the original selection when polling or retrying occupation topics', async () => {
     vi.useFakeTimers();
     const saved = { ...catalog, occupation: '教师', gender: 'female' };
+    api.getBasicInfo.mockResolvedValue({ real_name: '王明', birth_decade: 70, gender: 'male', occupation: '工人' });
     api.getCatalog.mockResolvedValueOnce({ ...saved, occupation_status: 'generating' });
     const wrapper = mount(ConnectedHomePage);
     await flushPromises();
-    expect(wrapper.get('.decade-current').text()).toContain('60 后 · 女 · 教师');
+    expect(wrapper.get('.decade-current').text()).toContain('王明 · 70 后 · 男 · 工人');
     expect(api.saveBirthDecade).not.toHaveBeenCalled();
     api.getCatalog.mockResolvedValueOnce({ ...saved, occupation_status: 'failed', occupation_error: '职业话题暂时未能补充，请重试。' });
     await vi.advanceTimersByTimeAsync(3000); await flushPromises();
@@ -189,7 +220,7 @@ describe('connected catalog and saved writing', () => {
     api.getCatalog.mockResolvedValueOnce({ ...saved, occupation_status: 'completed' });
     await vi.advanceTimersByTimeAsync(3000); await flushPromises();
     expect(wrapper.find('[data-testid="occupation-generating"]').exists()).toBe(false);
-    expect(wrapper.get('.decade-current').text()).toContain('60 后 · 女 · 教师');
+    expect(wrapper.get('.decade-current').text()).toContain('王明 · 70 后 · 男 · 工人');
   });
 
   it('loads the fixed selection after a concurrent confirmation rejects this form', async () => {
@@ -199,8 +230,11 @@ describe('connected catalog and saved writing', () => {
     const wrapper = mount(ConnectedHomePage); await flushPromises();
     await wrapper.get('input[value="70"]').setValue();
     await wrapper.get('select[name="occupation"]').setValue('工人');
+    await wrapper.get('form').trigger('submit');
+    expect(api.saveBirthDecade).not.toHaveBeenCalled();
+    await wrapper.get('input[name="gender"][value="female"]').setValue();
     await wrapper.get('form').trigger('submit'); await flushPromises();
-    expect(api.saveBirthDecade).toHaveBeenCalledExactlyOnceWith(70, '工人', null);
+    expect(api.saveBirthDecade).toHaveBeenCalledExactlyOnceWith(70, '工人', 'female');
     expect(api.getCatalog).toHaveBeenCalledTimes(2);
     expect(wrapper.get('.decade-current').text()).toContain('60 后 · 教师');
     expect(wrapper.find('.decade-form').exists()).toBe(false);
@@ -252,6 +286,36 @@ describe('connected catalog and saved writing', () => {
       expect(wrapper.find('[data-testid="topic-19"]').exists()).toBe(false);
       expect(wrapper.get('.decade-form').isVisible()).toBe(true);
     }
+  });
+
+  it('keeps topics available and retries only the profile if its request fails', async () => {
+    api.getBasicInfo.mockRejectedValueOnce(new Error('请求超时'));
+    const wrapper = mount(ConnectedHomePage);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="topic-19"]').element.disabled).toBe(false);
+    expect(wrapper.text()).toContain('主人公资料暂时无法读取');
+    await wrapper.get('.connected-retry').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.decade-current').text()).toContain('60 后 · 教师');
+    expect(api.getCatalog).toHaveBeenCalledOnce();
+    expect(api.getBasicInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes the profile on return and discards a previous user’s pending result', async () => {
+    setAuthToken('first');
+    let resolve;
+    api.getBasicInfo.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const wrapper = mount(ConnectedHomePage);
+    await flushPromises();
+    setAuthToken('second');
+    await flushPromises();
+    resolve({ real_name: '旧账号', birth_decade: 50 });
+    await flushPromises();
+    expect(wrapper.get('.decade-current').text()).toBe('主人公：60 后 · 教师');
+    api.getBasicInfo.mockResolvedValue({ real_name: '张华', birth_decade: 60, gender: 'female', occupation: '教师' });
+    window.dispatchEvent(new Event('pageshow'));
+    await flushPromises();
+    expect(wrapper.get('.decade-current').text()).toBe('主人公：张华 · 60 后 · 女 · 教师');
   });
 
   it('retries an unavailable catalog without loading demo topics', async () => {
@@ -398,7 +462,8 @@ describe('connected catalog and saved writing', () => {
     const wrapper = mount(ConnectedLibraryPage);
     await flushPromises();
     expect(wrapper.get('.book-toc-title').text()).toBe('童年');
-    expect(wrapper.get('.book-toc-row').text()).toContain('0 节');
+    expect(wrapper.get('.book-cover-stats').text()).toBe('1 章');
+    expect(wrapper.find('.book-toc-meta').exists()).toBe(false);
     expect(wrapper.find('.biography-contents-trigger').exists()).toBe(false);
   });
 
@@ -413,6 +478,7 @@ describe('connected catalog and saved writing', () => {
     await flushPromises();
     expect(wrapper.find('.book-cover-hero').exists()).toBe(true);
     expect(wrapper.get('.book-cover-stats').text()).toBe('2 章 · 1 节');
+    expect(wrapper.findAll('.book-toc-meta').map(meta => meta.text())).toEqual(['1 节']);
     expect(wrapper.get('.book-cover-actions button').text()).toBe('开始阅读');
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
@@ -437,7 +503,7 @@ describe('connected catalog and saved writing', () => {
     await flushPromises();
     await wrapper.get('.book-cover-actions button').trigger('click');
     await flushPromises();
-    await wrapper.findAll('button').find(button => button.text() === '修改本章').trigger('click');
+    await wrapper.findAll('button').find(button => button.text() === '自己修改').trigger('click');
     expect(wrapper.get('form input').element.value).toBe('童年');
     expect(wrapper.get('textarea').element.value).toBe('住在村里。\n\n（一）上学\n\n走路去学校。');
     const editedBody = '住在河边。\n\n（一）上学\n\n走过木桥去学校。';
@@ -468,7 +534,7 @@ describe('connected catalog and saved writing', () => {
     await flushPromises();
     const click = label => wrapper.findAll('button').find(button => button.text() === label).trigger('click');
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-    await click('修改正文');
+    await click('自己修改');
     expect(wrapper.get('textarea').element.value).toBe('没有章标题的旧稿。');
     await wrapper.get('textarea').setValue('补上一句话。');
     await click('取消');

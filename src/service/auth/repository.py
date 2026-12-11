@@ -63,10 +63,14 @@ class AuthRepository:
 
     def find_user_by_token(self, token_hash: str) -> dict | None:
         with self._connect() as connection:
-            return connection.execute(
-                "SELECT id, is_guest FROM users WHERE token = %s "
-                "AND (is_guest OR token_expires_at > statement_timestamp())", (token_hash,),
-            ).fetchone()
+            return connection.execute("""
+                SELECT id, is_guest,
+                       CASE WHEN phone_e164 ~ '^[+]861[3-9][0-9]{9}$'
+                            THEN substr(phone_e164, 4, 3) || '****' || right(phone_e164, 4)
+                       END AS masked_phone
+                FROM users
+                WHERE token = %s AND (is_guest OR token_expires_at > statement_timestamp())
+            """, (token_hash,)).fetchone()
 
     def revoke_token(self, token_hash: str) -> None:
         with self._connect() as connection:

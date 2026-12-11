@@ -296,40 +296,71 @@ def wait_healthy(name):
     raise DeploymentError('Application health check timed out')
 
 
+def topics_need_sync(name):
+    try:
+        output = docker('exec', name, 'python', '-m', 'src.tools.sync_topics', '--plan')
+        needs_sync = json.loads(output)['needs_sync']
+        if not isinstance(needs_sync, bool):
+            raise ValueError
+        return needs_sync
+    except (DeploymentError, ValueError, KeyError, TypeError):
+        raise DeploymentError('Could not check Markdown topics in the candidate image') from None
+
+
 def migrate_database(name, target, before):
     """Plan with the new image; record recovery information before any SQL write."""
     try:
         plan = json.loads(docker('exec', name, 'python', '-m', 'src.common.migrate', 'plan'))
         pending = plan['pending_versions']
+        # Images released before the catalog importer only support SQL migrations.
+        supports_topics = plan.get('topic_sync', False)
+        if not isinstance(supports_topics, bool):
+            raise ValueError
         if not isinstance(pending, list) or any(not isinstance(v, str) or not re.fullmatch(r'[0-9]{4}', v)
                                                for v in pending):
             raise ValueError
     except (ValueError, KeyError, TypeError):
         raise DeploymentError('Database migration plan could not be read') from None
+    # A pending migration may create the catalog columns needed by the importer.
+    sync_topics = supports_topics and (bool(pending) or topics_need_sync(name))
     upgrade = load_database_upgrade()
     backup = upgrade['backup'] if upgrade is not None else None
-    if pending:
+    if pending or sync_topics:
         postgres = inspect(PG)
         if postgres['Id'] != before['infrastructure'][PG]:
             raise DeploymentError('Database container changed before backup')
         emit('database_backup_started', pending_versions=pending)
         try:
-            backup = str(backup_database(plan, postgres, CFG / 'database-backups'))
+            new_backup = str(backup_database(plan, postgres, CFG / 'database-backups'))
         except BackupError as error:
             raise DeploymentError(str(error)) from None
-        emit('database_backup_created', path=backup)
-    if pending or upgrade is not None:
+        emit('database_backup_created', path=new_backup)
+        # On retry keep the recovery record pointing to the original pre-upgrade data.
+        if backup is None:
+            backup = new_backup
+    if pending or sync_topics or upgrade is not None:
         upgrade = {'version': 1, 'source': before['record'], 'target': target, 'backup': backup,
                    'configured_image': before['config']['services']['app']['image']}
         atomic_write(CFG / 'database-upgrade.json', (json.dumps(upgrade, indent=2) + '\n').encode())
     if pending:
         emit('database_migrate_started', pending_versions=pending)
-        # On timeout preflight's finally removes the container, killing its
-        # database connection. Keep the record in case COMMIT already happened.
-        docker('exec', name, 'python', '-c', MIGRATE_COMMAND, timeout=MIGRATION_TIMEOUT)
-        emit('database_migrated', applied_versions=pending, backup=backup)
     else:
         emit('database_current')
+    if sync_topics:
+        emit('topic_sync_started')
+        # Keep schema and catalog writes in one transaction while the old image serves requests.
+        options = ['--migrate'] if pending else []
+        try:
+            docker('exec', name, 'python', '-m', 'src.tools.sync_topics', *options, timeout=MIGRATION_TIMEOUT)
+        except DeploymentError as error:
+            raise DeploymentError('Database update with Markdown topics failed: ' + str(error)) from None
+        if topics_need_sync(name):
+            raise DeploymentError('Markdown topics still differ after synchronization')
+        emit('topics_synced')
+    elif pending:
+        docker('exec', name, 'python', '-c', MIGRATE_COMMAND, timeout=MIGRATION_TIMEOUT)
+    if pending:
+        emit('database_migrated', applied_versions=pending, backup=backup)
     return upgrade is not None
 
 
@@ -610,7 +641,7 @@ def status():
     upgrade = load_database_upgrade()
     emit('status', running=actual,
          healthy=app is not None and app['State'].get('Health', {}).get('Status') == 'healthy',
-         database_migrations=True,
+         database_migrations=True, topic_sync=True,
          database_upgrade_pending=upgrade,
          configured_image=config['services']['app']['image'], recorded=state,
          drift=(actual is None or config['services']['app']['image'] != actual['image']

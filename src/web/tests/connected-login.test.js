@@ -8,13 +8,13 @@ import ConnectedUtilityPage from '../src/pages/ConnectedUtilityPage.vue';
 import * as api from '../src/lib/api.js';
 import { safeNext } from '../src/lib/login-helpers.js';
 import { navigate } from '../src/lib/navigation.js';
-import { ensureIdentity, getCatalog } from '../src/lib/workflow-api.js';
+import { ensureIdentity, getBasicInfo } from '../src/lib/workflow-api.js';
 
 vi.mock('../src/lib/api.js', async original => ({
   ...(await original()), getCurrentUser: vi.fn(), loginAccount: vi.fn(), registerAccount: vi.fn(), restoreGuest: vi.fn(),
   sendSmsCode: vi.fn(), getSmsCaptcha: vi.fn(), loginWithSms: vi.fn(), logout: vi.fn(),
 }));
-vi.mock('../src/lib/workflow-api.js', async original => ({ ...(await original()), ensureIdentity: vi.fn(), getCatalog: vi.fn() }));
+vi.mock('../src/lib/workflow-api.js', async original => ({ ...(await original()), ensureIdentity: vi.fn(), getBasicInfo: vi.fn() }));
 vi.mock('../src/lib/navigation.js', () => ({ navigate: vi.fn(), reloadPage: vi.fn() }));
 beforeEach(() => {
   vi.resetAllMocks();
@@ -592,12 +592,12 @@ describe('connected account entry', () => {
     api.setAuthToken('member-token');
     api.getCurrentUser.mockResolvedValue({ id: 7, is_guest: false });
     ensureIdentity.mockResolvedValue({ user_id: 7, is_guest: false });
-    getCatalog.mockResolvedValue({ birth_decade: 60, gender: 'female', occupation: '教师', chapters: [] });
+    getBasicInfo.mockResolvedValue({ birth_decade: 60, gender: 'female', occupation: '教师', real_name: null });
     const wrapper = mount(ConnectedAccessGate, { slots: { default: () => h(ConnectedUtilityPage) } });
     await flushPromises();
     expect(wrapper.get('h1').text()).toBe('我的');
     expect(wrapper.get('[data-testid="profile-information"]').text()).toContain('60 后 · 女 · 教师');
-    expect(getCatalog).toHaveBeenCalledOnce();
+    expect(getBasicInfo).toHaveBeenCalledOnce();
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('注册并保留我的故事');
     expect(wrapper.find('[data-testid="restart-experience"]').exists()).toBe(false);

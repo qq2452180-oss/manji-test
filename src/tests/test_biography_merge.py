@@ -95,6 +95,40 @@ def test_supplement_sends_the_updated_story_to_merge(monkeypatch):
     repository.prepare.assert_called_once_with(1, 7, revision_id=11)
 
 
+@pytest.mark.parametrize("misplaced", [
+    "", "[[photo:99]]", "[[photo:42]]\n\n[[photo:42]]",
+    "合影[[photo:42]]", "[[photo:9223372036854775808]]",
+])
+def test_merge_corrects_missing_invalid_or_repeated_photos_before_save(monkeypatch, misplaced):
+    old = "我曾在河边生活。\n\n[[photo:7]]"
+    photo = {"media_id": "42", "story_title": "进城工作",
+             "context": [{"role": "user", "text": "这是我和师傅进厂时的合影。"}]}
+    repository, current = repository_with(old, photos=[photo], existing_photo_ids=["7"])
+    draft = old + "\n\n后来我进城当木工。\n\n"
+    corrected = draft + "[[photo:42]]"
+    model = Mock(side_effect=[json.dumps({"body": draft + misplaced}), json.dumps({"body": corrected})])
+    monkeypatch.setattr(biography, "call_qwen", model)
+
+    BiographyService(repository).merge_story(1, story_state())
+
+    supplied = json.loads(model.call_args_list[0].args[0][1][1])
+    assert supplied["photos"] == [photo]
+    assert current["body"] == corrected
+    repository.save.assert_called_once()
+
+
+def test_repeated_omission_of_an_old_photo_preserves_previous_book(monkeypatch):
+    old = "老厂的门口。\n\n[[photo:7]]"
+    repository, current = repository_with(old, existing_photo_ids=["7"])
+    model = Mock(return_value='{"body":"我后来进了新厂。"}')
+    monkeypatch.setattr(biography, "call_qwen", model)
+
+    with pytest.raises(ValueError, match="遗漏"):
+        BiographyService(repository).merge_story(1, story_state())
+    repository.save.assert_not_called()
+    assert model.call_count == 2 and current["body"] == old
+
+
 @pytest.mark.parametrize("output", [None, '{}', '{"body":""}', '{"body":"正文","extra":1}'])
 def test_failure_keeps_old_body_and_can_retry(monkeypatch, output):
     repository, current = repository_with("已有传记。")

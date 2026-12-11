@@ -40,6 +40,7 @@ const checkingPhoto = ref(false), photoError = ref('');
 const textMessages = ref(null), followLatest = ref(true), textViewportHeight = ref(0);
 let photoPickerContext = null, photoSelection = 0, textResizeObserver;
 const callSummary = ref(null), endCallButton = ref(null), endingCall = ref(false), callSummaryError = ref('');
+const generatingBiography = ref(false);
 const needsRefresh = ref(false), savePending = ref(false), authChanged = ref(false), authRequired = ref(false), pageVisible = ref(!document.hidden);
 const invalid = ref(['session_id', 'topic_id', 'chapter_id', 'story_id'].some(name => params.has(name) && !identifier(name)));
 const interviewScope = ref(!sessionId.value && !topicId.value && !chapterId && !targetStoryId.value ? 'global' : null);
@@ -51,7 +52,7 @@ const entryDescription = computed(() => topic.value?.description?.trim()
   || (entryPreview.value ? '和小暖聊聊这一章，慢慢回忆这段生活。' : '和小暖聊聊这段回忆，也可以用文字慢慢写下。'));
 const home = computed(() => homeUrl(topic.value?.chapter_id || chapterId || undefined));
 const back = computed(() => targetStoryId.value ? storyUrl(targetStoryId.value) : home.value);
-const backLabel = computed(() => targetStoryId.value ? '返回故事' : '返回人生轨迹');
+const backLabel = computed(() => targetStoryId.value ? '返回故事' : '返回访谈首页');
 const finished = computed(() => ['completed', 'writing_pending', 'revision_conflict'].includes(status.value));
 const pendingReply = computed(() => status.value === 'reply_pending');
 const legacyReadOnly = computed(() => sessionLoaded.value && sessionId.value && !topic.value && !isGlobal.value
@@ -77,6 +78,7 @@ const voice = useConnectedVoice({
   onError: cause => {
     if (alive && pageVisible.value && !authChanged.value) {
       paused.value = true;
+      if (cause.code === 'INTERVIEW_SAVE_PENDING') savePending.value = true;
       error.value = cause.message || '语音暂时没有接通，请重试。';
       authRequired.value = cause.status === 401;
     }
@@ -91,18 +93,26 @@ const showTextChat = computed(() => textMode.value && entryChosen.value && !entr
   && !legacyReadOnly.value && !finished.value && !invalid.value && !authChanged.value);
 const pausedCall = computed(() => showVoice.value && sessionId.value && paused.value && voicePhase.value === 'paused'
   && !connectingCall.value && !endingCall.value);
+const pausedPhotoId = computed(() => pausedCall.value && !savePending.value && status.value === 'voice_photo_saved'
+  ? messages.value.at(-1)?.image_ids?.[0] : null);
 const inputReady = computed(() => sessionId.value && !busy.value && !loading.value && !authChanged.value && !invalid.value
   && !finished.value && !legacyReadOnly.value && !pendingReply.value && !savePending.value && !needsRefresh.value);
 const canChoosePhoto = computed(() => inputReady.value && ((showTextChat.value && !paused.value)
-  || (pausedCall.value && !voiceSettling.value)));
+  || (pausedCall.value && !voiceSettling.value && !pausedPhotoId.value)));
 const canSend = computed(() => !checkingPhoto.value && (showVoice.value ? canChoosePhoto.value && !!selectedPhoto.value
   : inputReady.value && !paused.value && (draft.value.trim() || selectedPhoto.value)));
 const needsCallRecovery = computed(() => pendingReply.value || savePending.value || needsRefresh.value);
+const callRetryLabel = computed(() => {
+  if (needsRefresh.value) return '重新读取记录';
+  if (savePending.value) return '重试保存';
+  if (pendingReply.value) return '重试回复';
+  return '重新读取记录';
+});
 const showCallRetry = computed(() => needsCallRecovery.value || (error.value && !pausedCall.value));
 const canEndCall = computed(() => !voiceSettling.value && !endingCall.value && !checkingPhoto.value && !selectedPhoto.value && (!busy.value || connectingCall.value));
 const canGenerateSummary = computed(() => Boolean(sessionId.value) && !finished.value && !legacyReadOnly.value
   && !authChanged.value && !draft.value.trim() && !checkingPhoto.value && !selectedPhoto.value
-  && hasWrittenNarration.value && !callSummaryError.value);
+  && (hasWrittenNarration.value || endingCall.value) && !generatingBiography.value && !callSummaryError.value);
 const pausedPhotoReply = computed(() => {
   const latest = messages.value.at(-1);
   return pausedCall.value && latest?.role === 'assistant' && messages.value.at(-2)?.image_ids?.length ? latest.content : '';
@@ -134,7 +144,7 @@ async function selectPhoto(event) {
   const selection = ++photoSelection;
   const stillSelected = () => selection === photoSelection && alive && !authChanged.value
     && context.owner === owner && owner === getAuthToken() && context.sessionId === sessionId.value
-    && (showTextChat.value || pausedCall.value);
+    && (showTextChat.value || (pausedCall.value && !pausedPhotoId.value));
   checkingPhoto.value = true; photoError.value = '';
   try {
     const type = await validateInterviewPhoto(file);
@@ -233,7 +243,10 @@ function acceptSession(value) {
       && (!pendingInput.photo || message.image_ids?.length));
     if (saved && (!pendingInput.photo || !savePending.value)) {
       if (draft.value.trim() === pendingInput.text) draft.value = '';
-      if (pendingInput.photo) clearPhoto();
+      if (pendingInput.photo) {
+        clearPhoto();
+        if (status.value === 'voice_photo_saved') error.value = '';
+      }
       pendingInput = null;
     }
   }
@@ -267,7 +280,13 @@ async function exclusive(action) {
   busy.value = true; authRequired.value = false;
   const version = generation;
   try { return await action(version); }
-  catch (cause) { if (current(version)) { error.value = cause.message || '暂时无法完成，请重试。'; authRequired.value = cause.status === 401; } }
+  catch (cause) {
+    if (current(version)) {
+      if (cause.code === 'INTERVIEW_SAVE_PENDING') savePending.value = true;
+      error.value = cause.message || '暂时无法完成，请重试。';
+      authRequired.value = cause.status === 401;
+    }
+  }
   finally {
     if (alive) {
       busy.value = false; loading.value = false;
@@ -346,7 +365,7 @@ function begin(mode) {
     if (mode === 'voice' || mode === 'text') { entryChosen.value = true; selectInteraction(mode); }
     const speaking = !textMode.value;
     if (!sessionId.value && !isGlobal.value && (!topicId.value || !topic.value)) {
-      error.value = '请先从人生轨迹选择一个话题。';
+      error.value = '请先到「访谈」选择一个话题。';
       return;
     }
     try {
@@ -409,12 +428,12 @@ async function connectVoice() {
   if (connected) { resumeKind = null; resumeRequestId = null; }
   return connected;
 }
-function pause({ unload = false } = {}) {
+function pause({ unload = false, refreshSession = true } = {}) {
   if (!textMode.value && voicePhase.value === 'connected') {
     resumeKind = [2, 3].includes(agentState.value) ? 'pause_replay' : 'pause_continue';
   }
   paused.value = true; saveDraft();
-  return voice.stop({ unload });
+  return voice.stop({ unload, refreshSession });
 }
 function refresh() {
   return exclusive(async version => {
@@ -426,22 +445,23 @@ function refresh() {
     }
   });
 }
+async function retryPending(version) {
+  let retryError;
+  try { await workflow.retryInterview(sessionId.value); }
+  catch (cause) { retryError = cause; }
+  if (!current(version)) return;
+  needsRefresh.value = true;
+  await sync(version);
+  if (current(version) && retryError && (pendingReply.value || savePending.value)) throw retryError;
+}
 function retry() {
   if (legacyReadOnly.value) return;
   return exclusive(async version => {
     error.value = '';
     await identify();
     if (!current(version)) return;
-    let retryError;
-    try { await workflow.retryInterview(sessionId.value); }
-    catch (cause) { retryError = cause; authRequired.value = cause.status === 401; }
-    if (!current(version)) return;
-    needsRefresh.value = true;
-    await sync(version);
-    if (current(version)) {
-      if (retryError && (pendingReply.value || savePending.value)) throw retryError;
-      if (!needsRefresh.value && !savePending.value && !legacyReadOnly.value) paused.value = !textMode.value;
-    }
+    await retryPending(version);
+    if (current(version) && !needsRefresh.value && !savePending.value && !legacyReadOnly.value) paused.value = !textMode.value;
   });
 }
 function send() {
@@ -494,15 +514,15 @@ function returnToAcceptedFinish() {
   }
   return true;
 }
-async function finish() {
+async function finish({ callSaved = false } = {}) {
   if (!canFinish.value) return;
   endingCall.value = !textMode.value;
   return exclusive(async version => {
     error.value = '';
     if (textMode.value) {
       paused.value = true; saveDraft();
-    } else {
-      if (!(await pause()) || !current(version)) return;
+    } else if (!callSaved) {
+      if (!(await pause({ refreshSession: false })) || !current(version)) return;
       await sync(version);
     }
     if (!current(version) || pendingReply.value || savePending.value || needsRefresh.value) return;
@@ -529,7 +549,7 @@ async function finish() {
     if (showTextChat.value && !acceptedFinish && !needsRefresh.value && !savePending.value && !pendingReply.value) paused.value = false;
   });
 }
-function endCall() {
+function endCall(retrying = false) {
   if (!canEndCall.value || callSummary.value?.open) return;
   if (connectingCall.value) {
     // Cancelling connection also invalidates late permission/session responses.
@@ -540,43 +560,60 @@ function endCall() {
   }
   endingCall.value = true;
   callSummaryError.value = '';
-  // 先进入确认页，最后一轮在后台保存；确认按钮不灰，点了再等保存。
   callSummary.value?.showModal();
   callSave = exclusive(async version => {
     error.value = '';
-    if (!(await pause()) || !current(version)) {
-      if (current(version)) callSummaryError.value = error.value || '最后一段讲述尚未保存，请重试。';
-      return false;
-    }
-    if (sessionId.value) {
+    try {
+      const stopped = await pause({ refreshSession: false });
+      if (!current(version)) return false;
+      const stopMessage = error.value;
       needsRefresh.value = true;
-      await sync(version);
-    }
-    if (!current(version) || pendingReply.value || savePending.value || needsRefresh.value) {
-      if (current(version)) callSummaryError.value = error.value || '最后一段讲述尚未确认，请重试。';
+      const session = await sync(version);
+      if (!current(version)) return false;
+      if (session.voice_active) throw new Error('通话正在结束，请稍后重试。');
+      if (savePending.value || (retrying && pendingReply.value)) {
+        await retryPending(version);
+      } else if (!stopped) {
+        throw new Error(stopMessage || '语音连接已中断，请重新读取访谈记录。');
+      }
+      if (!current(version)) return false;
+      if (savePending.value) throw new Error('讲述仍在等待保存，请重试。');
+      if (pendingReply.value) throw new Error('上一轮回复尚未完成，请重试。');
+      error.value = '';
+      return true;
+    } catch (cause) {
+      if (current(version)) {
+        callSummaryError.value = cause.message || '讲述记录暂时无法读取，请重试。';
+        error.value = callSummaryError.value;
+        authRequired.value = cause.status === 401;
+      }
       return false;
     }
-    return true;
   }).finally(() => { endingCall.value = false; });
   return callSave;
 }
 function retryEndCall() {
   callSummaryError.value = '';
   callSummary.value?.close();
-  void endCall();
+  void endCall(true);
 }
 function closeCallSummary() {
   callSummary.value?.close();
   if (alive && pageVisible.value && !authChanged.value) endCallButton.value?.focus();
 }
 async function generateBiography() {
-  if (!callSummary.value?.open || callSummaryError.value || !current(generation)) return;
-  let saved = false;
-  try { saved = await callSave; } catch { saved = false; }
-  if (!saved || !current(generation) || callSummaryError.value) return;
-  if (!canFinish.value) return;
+  if (!canGenerateSummary.value || !callSummary.value?.open) return;
+  const version = generation;
+  generatingBiography.value = true;
+  try {
+    if (!(await callSave) || !current(version) || !callSummary.value?.open || !canFinish.value) return;
+    closeCallSummary();
+    await finish({ callSaved: true });
+  } finally { generatingBiography.value = false; }
+}
+function addNarration() {
   closeCallSummary();
-  return finish();
+  return begin('voice');
 }
 function chatLater() {
   if (!callSummary.value?.open || busy.value || voiceSettling.value || !current(generation)) return;
@@ -729,9 +766,12 @@ onBeforeUnmount(() => {
             <h1>小暖</h1>
             <p class="connected-call-status" role="status">{{ callStatus }}</p>
           </div>
-          <VoiceRing :state="ringState" :level="voiceLevel"/>
+          <ConnectedInterviewPhoto v-if="pausedPhotoId" :session-id="sessionId" :media-id="pausedPhotoId" />
+          <VoiceRing v-else :state="ringState" :level="voiceLevel"/>
           <div class="connected-call-caption" aria-live="polite" aria-atomic="true" data-testid="call-subtitle">
-            <p v-if="pausedPhotoReply || voiceCaption">{{ pausedPhotoReply || voiceCaption }}</p>
+            <p v-if="pausedPhotoId">照片已保存，点「继续」接着讲。</p>
+            <p v-else-if="voicePhase === 'connecting' && status === 'voice_photo_saved'">小暖正在看照片…</p>
+            <p v-else-if="pausedPhotoReply || voiceCaption">{{ pausedPhotoReply || voiceCaption }}</p>
           </div>
         </section>
         <div v-else class="prototype-interview-voice is-topic-library">
@@ -759,14 +799,14 @@ onBeforeUnmount(() => {
           </template>
           <div class="connected-call-controls" :class="{ 'has-photo-control': pausedCall }">
             <button class="connected-call-control is-pause" type="button" :disabled="busy || loading || voiceSettling || checkingPhoto || (!!selectedPhoto && !needsCallRecovery)"
-              :data-testid="pendingReply || savePending ? 'retry-reply' : needsRefresh ? 'refresh-interview' : paused ? 'start-interview' : 'pause-interview'"
-              @click="pendingReply || savePending ? retry() : needsRefresh ? refresh() : paused ? begin() : pause()">
+              :data-testid="needsRefresh ? 'refresh-interview' : pendingReply || savePending ? 'retry-reply' : paused ? 'start-interview' : 'pause-interview'"
+              @click="needsRefresh ? refresh() : pendingReply || savePending ? retry() : paused ? begin() : pause()">
               <span class="connected-call-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path v-if="showCallRetry" d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/>
                 <path v-else-if="paused && !connectingCall" d="m9 5 10 7-10 7Z"/>
                 <path v-else d="M9 5v14M15 5v14"/>
               </svg></span>
-              <span>{{ showCallRetry ? '重试' : paused && !connectingCall ? '继续' : '暂停' }}</span>
+              <span>{{ needsCallRecovery ? callRetryLabel : showCallRetry ? '重试' : paused && !connectingCall ? '继续' : '暂停' }}</span>
             </button>
             <button v-if="pausedCall" class="connected-call-control" type="button" :disabled="!canChoosePhoto" data-testid="upload-photo" @click="choosePhoto">
               <span class="connected-call-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -774,7 +814,7 @@ onBeforeUnmount(() => {
               </svg></span>
               <span>上传图片</span>
             </button>
-            <button ref="endCallButton" class="connected-call-control is-end" type="button" :disabled="!canEndCall" data-testid="finish-interview" @click="endCall">
+            <button ref="endCallButton" class="connected-call-control is-end" type="button" :disabled="!canEndCall" data-testid="finish-interview" @click="endCall()">
               <span class="connected-call-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13c5-5 13-5 18 0v4h-5v-4a12 12 0 0 0-8 0v4H3Z"/></svg></span>
               <span>{{ endingCall ? '保存中' : connectingCall ? '取消' : '结束' }}</span>
             </button>
@@ -816,16 +856,18 @@ onBeforeUnmount(() => {
     <button class="connected-call-summary-close" type="button" aria-label="关闭，留在讲述页" data-testid="close-call-summary" @click="closeCallSummary">×</button>
     <p class="connected-call-summary-status">通话已结束</p>
     <h2 id="call-summary-title">要把这次讲述整理成传记吗？</h2>
-    <p v-if="callSummaryError" class="connected-call-summary-error" role="alert">{{ callSummaryError }}</p>
-    <p id="call-summary-description">
-      <template v-if="draft.trim()">还有一段文字草稿未发送，发送后就能生成传记。也可以先保留，下次继续。</template>
-      <template v-else-if="!hasNarration">这次还没有保存的讲述，暂时无法生成传记。下次想聊时，可以继续这段讲述。</template>
+    <div id="call-summary-description" :role="callSummaryError ? 'alert' : 'status'">
+      <template v-if="callSummaryError">{{ callSummaryError }}</template>
+      <template v-else-if="endingCall">正在核对本次讲述…</template>
+      <template v-else-if="draft.trim()">还有一段文字草稿未发送，发送后就能生成传记。也可以先保留，下次继续。</template>
+      <template v-else-if="!hasNarration">这次还没有保存的讲述。您可以补充一句，再生成传记。</template>
       <template v-else-if="!hasWrittenNarration">图片已保存。再讲几句照片里的回忆，就可以整理成传记。</template>
       <template v-else>讲述已保存，小暖可以帮您整理成故事，写进传记里。也可以先放一放，下次继续聊。</template>
-    </p>
+    </div>
     <div class="connected-call-summary-actions">
-      <button class="prototype-interview-action" type="button" :disabled="!canGenerateSummary" data-testid="generate-biography" @click="generateBiography">生成传记</button>
-      <button v-if="callSummaryError" class="prototype-interview-secondary" type="button" data-testid="retry-end-call" @click="retryEndCall">重试保存</button>
+      <button class="prototype-interview-action" type="button" :disabled="!canGenerateSummary" data-testid="generate-biography" @click="generateBiography">{{ generatingBiography ? '正在准备生成…' : '生成传记' }}</button>
+      <button v-if="callSummaryError" class="prototype-interview-secondary" type="button" data-testid="retry-end-call" @click="retryEndCall">{{ callRetryLabel }}</button>
+      <button v-else-if="!endingCall && !draft.trim() && !hasWrittenNarration" class="prototype-interview-secondary" type="button" data-testid="add-narration" @click="addNarration">补充一句</button>
       <button class="prototype-interview-secondary" type="button" :disabled="busy" data-testid="chat-later" autofocus @click="chatLater">下次再说</button>
     </div>
   </dialog>

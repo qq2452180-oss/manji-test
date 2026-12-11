@@ -1,11 +1,15 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import BiographyContents from '../components/BiographyContents.vue';
+import BiographyCover from '../components/BiographyCover.vue';
+import BiographyCoverEditor from '../components/BiographyCoverEditor.vue';
+import BiographyIllustration from '../components/BiographyIllustration.vue';
 import PageBack from '../components/PageBack.vue';
 import WorkflowNav from '../components/WorkflowNav.vue';
-import { applyBiographyChapterDraft, getBiographyChapterDraft, parseBiography } from '../lib/biography-outline.js';
-import { getBiography, getChapter, normalizeId, saveBiography } from '../lib/workflow-api.js';
-import { biographyUrl, homeUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
+import { applyBiographyChapterDraft, getBiographyChapterDraft, parseBiography, splitBiographyPhotos } from '../lib/biography-outline.js';
+import { navigate } from '../lib/navigation.js';
+import { getBiography, getBiographyCoverPhoto, getChapter, normalizeId, saveBiography } from '../lib/workflow-api.js';
+import { biographyAiUrl, biographyUrl, homeUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
 import { useWorkflowRead } from '../composables/workflow-read.js';
 import '../styles/prototype-library.css';
 import '../styles/biography-contents.css';
@@ -25,8 +29,10 @@ const { data: library, loading, error, anonymous, authRequired, refresh } = useW
   if (chapterPage) {
     return { chapters: [await getChapter(chapterId)], body: null };
   }
-  const { body, updated_time } = await getBiography();
-  return { chapters: [], body: typeof body === 'string' ? body : null, updated_time };
+  const { body, updated_time, cover, photos = [] } = await getBiography();
+  // 照片单独加载，网络慢时仍能直接读正文。
+  const photo = cover?.photo_url ? getBiographyCoverPhoto().catch(() => null) : null;
+  return { chapters: [], body: typeof body === 'string' ? body : null, updated_time, cover, photo, photos };
 }, () => ({ chapters: [], body: null }));
 const chapters = computed(() => library.value.chapters);
 const biographyBody = computed(() => library.value.body);
@@ -37,6 +43,31 @@ const readingKey = computed(() => `manji.biography.reading.${library.value.updat
 const progress = ref(0);
 const resumeId = ref('');
 const reading = ref(false);
+const showingCover = computed(() => !chapterPage && outline.value.passages.length && !reading.value);
+const cover = computed(() => library.value.cover || {
+  title: '我的传记', subtitle: '慢慢讲，慢慢成书', author_name: '', color: 'sand',
+});
+const photoUrl = ref(''), photoFailed = ref(false);
+const editingCover = ref(false), coverSaved = ref(false);
+watch(() => library.value.photo, async (photo, _, onCleanup) => {
+  photoUrl.value = '';
+  photoFailed.value = false;
+  if (!photo) return;
+  let current = true;
+  onCleanup(() => {
+    current = false;
+    if (photoUrl.value) URL.revokeObjectURL(photoUrl.value);
+  });
+  const blob = await photo;
+  if (!current) return;
+  if (blob) photoUrl.value = URL.createObjectURL(blob);
+  else photoFailed.value = true;
+});
+
+function applyCover(saved, photo) {
+  library.value = { ...library.value, cover: saved, photo: saved.photo_url ? photo || library.value.photo : null };
+  coverSaved.value = true;
+}
 const readingBarHidden = ref(false);
 const currentChapterId = ref('');
 const pageTurning = ref(false);
@@ -51,15 +82,37 @@ const editor = ref(null), savedKey = ref('');
 const visiblePassages = computed(() => editor.value
   ? outline.value.passages.filter(passage => !editor.value.sections.has(passage.heading?.id))
   : outline.value.passages);
+const editedBody = computed(() => {
+  const draft = editor.value;
+  if (!draft) return '';
+  if (draft.parts.every(part => part.mediaId || part.text === part.initialText)) return draft.original.body;
+  return draft.parts.map(part => part.mediaId ? `[[photo:${part.mediaId}]]` : part.text.trim())
+    .filter(Boolean).join('\n\n');
+});
 const dirty = computed(() => editor.value && (
-  editor.value.title !== editor.value.original.title || editor.value.body !== editor.value.original.body
+  editor.value.title !== editor.value.original.title || editedBody.value !== editor.value.original.body
 ));
 const canSave = computed(() => {
   const draft = editor.value;
   return dirty.value && !draft.saving && !draft.conflict
-    && (!draft.original.prefix || draft.title.trim()) && (!draft.original.body || draft.body.trim());
+    && (!draft.original.prefix || draft.title.trim())
+    && (!draft.parts.some(part => part.initialText) || draft.parts.some(part => part.text?.trim()));
 });
-watch(library, () => { editor.value = null; savedKey.value = ''; syncResume(); }, { flush: 'sync' });
+watch(library, () => {
+  editor.value = null;
+  savedKey.value = '';
+  editingCover.value = coverSaved.value = false;
+  syncResume();
+  if (!chapterPage && library.value.body && !reading.value) {
+    const anchor = location.hash.slice(1);
+    if (anchor === 'biography-text') {
+      reading.value = true;
+      nextTick(() => focusChapter(anchor));
+    } else if (outline.value.chapters.some(chapter => chapter.id === anchor)) {
+      openReading(anchor);
+    }
+  }
+}, { flush: 'sync' });
 watch(dirty, (changed, _, onCleanup) => {
   if (!changed) return;
   const warn = event => { event.preventDefault(); event.returnValue = ''; };
@@ -67,10 +120,17 @@ watch(dirty, (changed, _, onCleanup) => {
   onCleanup(() => window.removeEventListener('beforeunload', warn));
 });
 
+function startAiEdit(id) {
+  history.replaceState(history.state, '', biographyUrl(id || 'biography-text'));
+  navigate(biographyAiUrl(id));
+}
+
 function startEdit(id) {
   const original = getBiographyChapterDraft(biographyBody.value, id);
   const chapter = outline.value.chapters.find(item => item.id === id);
-  editor.value = { key: id || 'intro', original, title: original.title, body: original.body,
+  const parts = splitBiographyPhotos(original.body).map(part =>
+    part.mediaId ? part : { text: part.text.trim(), initialText: part.text.trim() });
+  editor.value = { key: id || 'intro', original, title: original.title, parts,
     sections: new Set(chapter?.sections.map(section => section.id)), saving: false, error: '', conflict: false };
   savedKey.value = '';
   nextTick(() => document.getElementById('biography-edit-body')?.focus({ preventScroll: true }));
@@ -94,7 +154,7 @@ async function submitEdit() {
   draft.saving = true;
   draft.error = '';
   try {
-    const body = applyBiographyChapterDraft(biographyBody.value, draft.original, draft);
+    const body = applyBiographyChapterDraft(biographyBody.value, draft.original, { title: draft.title, body: editedBody.value });
     const saved = await saveBiography(body, library.value.updated_time);
     if (editor.value !== draft) return;
     library.value = { ...library.value, ...saved };
@@ -133,6 +193,7 @@ function openReading(id) {
   const ids = outline.value.chapters.map(chapter => chapter.id);
   const targetId = [id, storedReading()?.id, ids[0]].find(item => item && ids.includes(item));
   if (!targetId) return;
+  coverSaved.value = false;
   reading.value = true;
   currentChapterId.value = targetId;
   readingBarHidden.value = false;
@@ -146,6 +207,7 @@ function openReading(id) {
 }
 
 function continueReading() {
+  if (!hasContents.value) return focusChapter('biography-text');
   openReading(storedReading()?.id || outline.value.chapters[0]?.id);
 }
 
@@ -167,6 +229,7 @@ function backToCover() {
   reading.value = false;
   readingBarHidden.value = false;
   currentChapterId.value = '';
+  if (location.hash) history.replaceState(history.state, '', location.pathname + location.search);
   window.scrollTo({ top: 0, behavior: 'smooth' });
   syncResume();
 }
@@ -217,8 +280,9 @@ onBeforeUnmount(() => {
       <PageBack class="prototype-library-back" :href="biographyUrl()">返回我的传记</PageBack>
     </header>
 
-    <header v-else-if="hasContents && !reading" class="book-cover-header">
+    <header v-else-if="showingCover" class="book-cover-header">
       <div><h1>我的传记</h1></div>
+      <span v-if="coverSaved" class="prototype-row-meta" role="status">封面已保存</span>
     </header>
 
     <header v-else-if="hasContents && reading" class="book-reader-bar" :class="{ 'is-hidden': readingBarHidden }">
@@ -238,35 +302,44 @@ onBeforeUnmount(() => {
     <button v-if="!chapterPage && hasContents && reading && readingBarHidden" type="button"
       class="book-bar-reveal" aria-label="显示阅读工具栏" @click="readingBarHidden = false">⋯</button>
 
-    <section v-if="!chapterPage && hasContents && !reading" class="book-cover-hero" aria-label="我的传记封面">
-            <button type="button" class="book-cover-art" aria-label="打开我的传记" @click="continueReading">
-        <span class="book-cover-imprint">慢记 · 个人传记</span>
-        <strong>我的传记</strong>
-        <span class="book-cover-rings"></span>
-        <span class="book-cover-tag">慢慢讲，慢慢成书</span>
+    <section v-if="showingCover" class="book-cover-hero" aria-label="我的传记封面">
+      <button type="button" class="book-cover-art" :aria-label="'打开《' + cover.title + '》'" @click="continueReading">
+        <BiographyCover :cover="cover" :photo-url="photoUrl" />
       </button>
       <div class="book-cover-copy">
         <p class="book-cover-kicker">A LIFE, IN CHAPTERS</p>
         <h2>把走过的日子，<br>读成一本书。</h2>
-        <p class="book-cover-lead">讲过的故事，已经在这里排成了章节。</p>
+        <p class="book-cover-lead">{{ hasContents ? '讲过的故事，已经在这里排成了章节。' : '讲过的故事，已经在这里慢慢成书。' }}</p>
         <div class="book-cover-actions">
-          <button type="button" class="prototype-library-button" @click="continueReading">{{ resumeId ? '继续阅读' : '开始阅读' }}</button>
-          <span class="book-cover-stats">{{ outline.chapters.length }} 章 · {{ sectionCount }} 节</span>
+          <button type="button" class="prototype-library-button" @click="continueReading">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+            {{ resumeId ? '继续阅读' : '开始阅读' }}
+          </button>
+          <button type="button" class="prototype-library-button edit-cover" :disabled="!!editor || (!!library.photo && !photoUrl && !photoFailed)"
+            @click="editingCover = true; coverSaved = false">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14.5 5.5 4 4M3 21l4.5-1L21 6.5 17.5 3 4 16.5z"/></svg>
+            编辑封面
+          </button>
         </div>
+        <p v-if="photoFailed" class="prototype-row-meta" role="alert">
+          封面照片加载失败 <button class="connected-retry" :disabled="!!editor" @click="refresh">重试</button>
+        </p>
       </div>
     </section>
+    <BiographyCoverEditor v-if="editingCover" :cover="cover" :photo-url="photoUrl"
+      @cancel="editingCover = false" @saved="applyCover" />
 
     <nav v-if="!chapterPage && hasContents && !reading" class="book-cover-contents" aria-label="章节目录">
       <div class="book-cover-contents-head">
         <h2>目录</h2>
-        <span>{{ outline.chapters.length }} 章 · {{ sectionCount }} 节</span>
+        <span class="book-cover-stats">{{ outline.chapters.length }} 章<template v-if="sectionCount"> · {{ sectionCount }} 节</template></span>
       </div>
       <button v-for="(chapter, index) in outline.chapters" :key="chapter.id" type="button"
         class="book-toc-row" :class="{ 'is-current': resumeId === chapter.id }" @click="openReading(chapter.id)">
         <span class="book-toc-num">{{ String(index + 1).padStart(2, '0') }}</span>
         <span class="book-toc-copy">
           <span class="book-toc-title">{{ chapterTitle(chapter.text) }}</span>
-          <span class="book-toc-meta">{{ chapter.sections.length }} 节</span>
+          <span v-if="chapter.sections.length" class="book-toc-meta">{{ chapter.sections.length }} 节</span>
         </span>
         <span class="book-toc-trail">
           <span v-if="resumeId === chapter.id" class="book-toc-mark">正在读</span>
@@ -275,7 +348,7 @@ onBeforeUnmount(() => {
       </button>
     </nav>
 
-    <p v-if="!chapterPage && !hasContents" class="prototype-draft-label">讲下的故事，会在这里慢慢成书。</p>
+    <p v-if="!chapterPage && !outline.passages.length" class="prototype-draft-label">讲下的故事，会在这里慢慢成书。</p>
 
     <div v-if="linkError" class="connected-notice connected-error" role="alert">{{ linkError }} <a :href="homeUrl()">重新选择章节 →</a></div>
     <p v-else-if="loading" class="connected-notice" role="status">{{ chapterPage ? '正在读取故事…' : '正在读取传记…' }}</p>
@@ -287,23 +360,34 @@ onBeforeUnmount(() => {
 
     <article v-else-if="!chapterPage && outline.passages.length && (!hasContents || reading)"
       class="prototype-biography-draft book-reading-page" :class="{ 'book-turn': pageTurning }"
-      aria-label="我的传记" data-testid="biography-manuscript">
+      id="biography-text" aria-label="我的传记" data-testid="biography-manuscript">
       <div v-for="(passage, index) in visiblePassages" :key="passage.heading?.id || 'intro'"
         :class="{ 'biography-last-passage': hasContents && index === visiblePassages.length - 1, 'book-chapter-start': passage.heading?.type === 'chapter' }">
         <h3 v-if="passage.heading?.type === 'section'" class="biography-section-heading" :id="passage.heading.id" tabindex="-1">{{ passage.heading.text }}</h3>
         <div v-else class="biography-chapter-bar">
           <h2 v-if="passage.heading" class="biography-chapter-heading" :id="passage.heading.id" tabindex="-1">{{ passage.heading.text }}</h2>
-          <button v-if="library.updated_time && !editor" :id="`edit-${passage.heading?.id || 'intro'}`"
-            type="button" class="biography-edit-button" @click="startEdit(passage.heading?.id)">
-            <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m14.5 5.5 4 4M3 21l4.5-1L21 6.5 17.5 3 4 16.5z"/></svg>
-            {{ passage.heading ? '修改本章' : '修改正文' }}
-          </button>
+          <div v-if="library.updated_time && !editor" class="biography-chapter-actions">
+            <button :id="`edit-${passage.heading?.id || 'intro'}`" type="button" class="biography-edit-button"
+              @click="startEdit(passage.heading?.id)">
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m14.5 5.5 4 4M3 21l4.5-1L21 6.5 17.5 3 4 16.5z"/></svg>
+              自己修改
+            </button>
+            <button type="button" class="biography-edit-button biography-ai-button"
+              :disabled="!passage.paragraphs.length && visiblePassages[index + 1]?.heading?.type !== 'section'"
+              @click="startAiEdit(passage.heading?.id)">小暖修改</button>
+          </div>
         </div>
         <form v-if="editor?.key === (passage.heading?.id || 'intro')" class="biography-edit-form" @submit.prevent="submitEdit">
           <label v-if="passage.heading">章标题
             <span class="biography-edit-title"><span>{{ editor.original.prefix }}</span><input v-model="editor.title" required :disabled="editor.saving"></span>
           </label>
-          <label>正文<textarea id="biography-edit-body" v-model="editor.body" rows="8" :required="Boolean(editor.original.body)" :disabled="editor.saving"></textarea></label>
+          <template v-for="(part, n) in editor.parts" :key="n">
+            <BiographyIllustration v-if="part.mediaId" :media-id="part.mediaId" :photos="library.photos" />
+            <label v-else>{{ n ? '照片后文字' : '正文' }}
+              <textarea :id="n ? undefined : 'biography-edit-body'" v-model="part.text"
+                :rows="editor.parts.length > 1 ? 4 : 8" :disabled="editor.saving"></textarea>
+            </label>
+          </template>
           <p v-if="editor.error" class="connected-error" role="alert">{{ editor.error }}</p>
           <div class="biography-edit-actions">
             <button type="button" class="biography-edit-button" :disabled="editor.saving" @click="cancelEdit">取消</button>
@@ -312,7 +396,10 @@ onBeforeUnmount(() => {
         </form>
         <template v-else>
           <p v-if="savedKey === (passage.heading?.id || 'intro')" class="prototype-row-meta" role="status">修改已保存</p>
-          <p v-for="(paragraph, n) in passage.paragraphs" :key="n" class="prototype-draft-paragraph connected-transcript" :class="{ 'book-dropcap': n === 0 }">{{ paragraph }}</p>
+          <template v-for="(paragraph, n) in passage.paragraphs" :key="n">
+            <BiographyIllustration v-if="paragraph.mediaId" :media-id="paragraph.mediaId" :photos="library.photos" />
+            <p v-else class="prototype-draft-paragraph connected-transcript" :class="{ 'book-dropcap': n === 0 }">{{ paragraph }}</p>
+          </template>
         </template>
       </div>
     </article>

@@ -1,0 +1,2 @@
+@import "../../lib/reading.wxss";
+.decade { display: block; font-size: .78em; color: #796a5a; }

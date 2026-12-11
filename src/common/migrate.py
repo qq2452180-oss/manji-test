@@ -26,7 +26,9 @@ SCHEMA_DIRECTORY = Path(__file__).with_name("schema")
 MIGRATIONS_DIRECTORY = SCHEMA_DIRECTORY
 LEDGER_TABLE = "src_schema_migrations"
 REQUIRED_COLUMNS = {
+    "birth_decade_options": {"birth_decade"},
     "users": {"id", "username", "password", "token", "token_expires_at", "is_guest", "create_time", "phone_e164", "birth_decade", "gender", "occupation", "occupation_topic_keys"},
+    "user_basic_info": {"user_id", "real_name", "birth_decade", "gender", "occupation", "created_at", "updated_at"},
     "media": {"id", "user_id", "session_id", "file_path", "create_time"},
     "interview_sessions": {
         "id", "user_id", "resume_mode", "context", "create_time", "update_time", "finish_time",
@@ -42,8 +44,12 @@ REQUIRED_COLUMNS = {
         "profile_processed", "life_event_processed", "life_event_id", "status", "create_time", "update_time",
     },
     "biography": {"user_id", "body", "updated_time"},
-    "chapter": {"id", "title", "sort_order", "is_enabled", "birth_decade", "volume_title"},
-    "topic": {"id", "chapter_id", "title", "description", "sort_order", "is_enabled", "section_title", "owner_user_id"},
+    "biography_cover": {
+        "user_id", "title", "subtitle", "author_name", "color", "photo_path",
+        "create_time", "updated_time",
+    },
+    "chapter": {"id", "title", "sort_order", "is_enabled", "birth_decade", "volume_title", "decade_title", "template_key"},
+    "topic": {"id", "chapter_id", "title", "description", "sort_order", "is_enabled", "section_title", "owner_user_id", "template_key", "source"},
     "user_profiles": {"user_id", "profile_data", "created_at", "updated_at"},
     "life_events": {
         "id", "user_id", "title", "summary", "life_stage", "time_text", "status",
@@ -276,7 +282,7 @@ def main(argv: list[str] | None = None, *, database_url: str | None = None) -> i
             elif args.command == "plan":
                 with connection.transaction():
                     connection.execute("SET TRANSACTION READ ONLY")
-                    report = {"pending_versions": plan_migrations(connection)}
+                    report = {"pending_versions": plan_migrations(connection), "topic_sync": True}
                     database, address, port = connection.execute(
                         "SELECT current_database(), inet_server_addr()::text, inet_server_port()",
                     ).fetchone()

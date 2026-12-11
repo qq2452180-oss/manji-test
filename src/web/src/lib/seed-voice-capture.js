@@ -135,6 +135,15 @@ class SeedVoiceCapture extends AudioWorkletProcessor {
     this.samples = 0;
     this.weight = this.sum = this.refSum = 0;
     this.haveReference = false;
+    this.port.onmessage = ({ data }) => {
+      if (data !== 'flush') return;
+      if (this.samples || this.weight) {
+        // Complete the partial 20 ms frame through the same resampler, padding with silence.
+        const padding = Math.ceil(((FRAME - this.samples) * sampleRate - this.weight) / 16000);
+        this.process([[new Float32Array(padding)]]);
+      }
+      this.port.postMessage('flushed');
+    };
   }
 
   process(inputs) {

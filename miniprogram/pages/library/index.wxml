@@ -1,0 +1,70 @@
+<view class="screen read-page size-{{size}}">
+  <view wx:if="{{mode === 'cover'}}" class="heading">我的传记</view>
+  <view wx:if="{{loading}}" class="note">正在读取…</view>
+  <view wx:if="{{error}}" class="card"><view class="error">{{error}}</view><button wx:if="{{mode === 'cover'}}" class="secondary" bindtap="load">重新读取</button></view>
+  <block wx:if="{{mode === 'cover' && !loading}}">
+    <block wx:if="{{hasBook}}">
+      <view class="book cover-{{cover.color}}">
+        <image wx:if="{{photo}}" class="cover-photo" src="{{photo}}" mode="aspectFill"/>
+        <view class="book-title">{{cover.title}}</view>
+        <view wx:if="{{cover.subtitle}}" class="book-subtitle">{{cover.subtitle}}</view>
+        <view wx:if="{{cover.author_name}}" class="book-author">{{cover.author_name}} 著</view>
+      </view>
+      <button class="primary" bindtap="read">{{index ? '继续阅读' : '开始阅读'}}</button>
+      <button class="secondary" bindtap="editCover">编辑封面</button>
+      <view wx:if="{{sections.length > 1}}" class="card">
+        <view class="subheading">目录</view>
+        <button wx:for="{{sections}}" wx:key="id" class="line-item" data-index="{{index}}" bindtap="read"><text>{{item.title}}</text><text class="trail">›</text></button>
+      </view>
+    </block>
+    <view wx:elif="{{!error}}" class="note">讲下的故事，会在这里慢慢成书。</view>
+    <view wx:if="{{chapters.length}}" class="card">
+      <view class="subheading">按章节查看故事</view>
+      <button wx:for="{{chapters}}" wx:key="chapter_id" class="line-item" data-id="{{item.chapter_id}}" bindtap="openChapter"><text>{{item.title}}</text><text class="trail">{{item.story_count}} 篇 ›</text></button>
+    </view>
+  </block>
+  <block wx:if="{{mode === 'reading' || mode === 'editing'}}">
+    <view wx:if="{{mode === 'reading'}}" class="note">{{cover.title}} · {{index + 1}} / {{sections.length}}</view>
+    <view class="heading">{{sections[index].title}}</view>
+    <block wx:for="{{mode === 'editing' ? editBlocks : paragraphs}}" wx:key="id">
+      <block wx:if="{{item.mediaId}}">
+        <image wx:if="{{photoFiles[item.mediaId]}}" class="body-photo" mode="widthFix" src="{{photoFiles[item.mediaId]}}" aria-label="访谈照片" />
+        <button wx:elif="{{photoFiles[item.mediaId] === ''}}" class="secondary" data-id="{{item.mediaId}}" bindtap="retryPhoto">重新加载照片</button>
+        <view wx:else class="note">正在读取照片…</view>
+      </block>
+      <textarea wx:elif="{{mode === 'editing'}}" class="form-control form-text" auto-height maxlength="-1" value="{{item.text}}" data-index="{{index}}" bindinput="inputText" />
+      <view wx:else class="copy"><text selectable>{{item.text}}</text></view>
+    </block>
+  </block>
+  <block wx:if="{{mode === 'reading'}}">
+    <button wx:if="{{index + 1 < sections.length}}" class="primary" data-index="{{index + 1}}" bindtap="read">下一章</button>
+    <button wx:if="{{index > 0}}" class="secondary" data-index="{{index - 1}}" bindtap="read">上一章</button>
+    <button class="secondary" bindtap="editText">编辑本章正文</button>
+    <button class="secondary" bindtap="coverView">返回目录</button>
+  </block>
+  <block wx:if="{{mode === 'editing'}}">
+    <button class="primary" disabled="{{saving || conflict}}" loading="{{saving}}" bindtap="saveText">保存修改</button>
+    <button class="secondary" disabled="{{saving}}" bindtap="cancelText">取消</button>
+  </block>
+  <block wx:if="{{mode === 'chapter'}}">
+    <view class="heading">{{chapter.title || '章节故事'}}</view>
+    <button wx:for="{{stories}}" wx:key="story_id" class="line-item" data-id="{{item.story_id}}" bindtap="openStory"><text>{{item.title}}</text><text class="trail">阅读 ›</text></button>
+    <view wx:if="{{!loading && !error && !stories.length}}" class="note">这章还没有故事。</view>
+    <button class="secondary" bindtap="coverView">返回目录</button>
+  </block>
+  <block wx:if="{{mode === 'coverEdit'}}">
+    <view class="heading">编辑封面</view>
+    <view class="card">
+      <view class="label">书名</view><input class="form-control" maxlength="100" data-field="title" value="{{coverDraft.title}}" bindinput="changeCover"/>
+      <view class="label">副标题</view><input class="form-control" maxlength="200" data-field="subtitle" value="{{coverDraft.subtitle}}" bindinput="changeCover"/>
+      <view class="label">作者</view><input class="form-control" maxlength="50" data-field="author_name" value="{{coverDraft.author_name}}" bindinput="changeCover"/>
+      <view class="label">封面颜色</view><view class="choices"><button wx:for="{{colors}}" wx:key="value" class="choice {{item.value === coverDraft.color ? 'selected' : ''}}" data-color="{{item.value}}" bindtap="changeColor">{{item.label}}</button></view>
+      <view class="label">封面照片</view>
+      <image wx:if="{{!removePhoto && (draftPhoto || photo)}}" class="cover-photo" src="{{draftPhoto || photo}}" mode="aspectFit"/>
+      <button class="secondary" bindtap="choosePhoto">选择照片</button>
+      <button wx:if="{{!removePhoto && (draftPhoto || photo)}}" class="secondary" bindtap="clearPhoto">移除照片</button>
+      <button class="primary" disabled="{{saving}}" loading="{{saving}}" bindtap="saveCover">保存封面</button>
+      <button class="secondary" disabled="{{saving}}" bindtap="coverView">取消</button>
+    </view>
+  </block>
+</view>

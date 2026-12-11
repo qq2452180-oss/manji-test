@@ -1,0 +1,21 @@
+<view class="screen read-page size-{{size}}">
+  <view class="heading">{{editing ? '编辑个人信息' : '我的'}}</view>
+  <view wx:if="{{loading}}" class="note">正在读取资料…</view>
+  <view wx:if="{{error}}" class="card"><view class="error">{{error}}</view><button wx:if="{{!editing}}" class="secondary" bindtap="load">重新读取</button></view>
+  <view wx:if="{{info && !editing}}" class="card">
+    <view class="subheading">{{info.real_name || '主人公'}}</view><view wx:if="{{summary}}" class="note">{{summary}}</view>
+    <button class="line-item" bindtap="edit"><text>个人信息</text><text class="trail">编辑 ›</text></button>
+    <view class="line-item"><text>登录手机号</text><text class="note">{{phone}}</text></view>
+    <picker range="{{sizeLabels}}" value="{{size}}" bindchange="changeFont"><view class="line-item"><text>阅读字号</text><text class="trail">{{sizeLabels[size]}} ›</text></view></picker>
+    <button class="line-item" bindtap="history"><text>讲述记录</text><text class="trail">查看 ›</text></button>
+  </view>
+  <button wx:if="{{!editing && !loading}}" class="secondary" bindtap="logout">退出登录</button>
+  <view wx:if="{{editing}}" class="card">
+    <view class="label">姓名</view><input class="form-control" placeholder="选填" maxlength="50" value="{{draft.real_name}}" bindinput="changeName"/>
+    <view class="label">出生年代</view><picker range="{{decades}}" bindchange="changeDecade"><view class="form-control">{{draft.birth_decade ? draft.birth_decade + ' 后' : '选择出生年代'}}</view></picker>
+    <view class="label">性别</view><picker range="{{genders}}" range-key="label" bindchange="changeGender"><view class="form-control">{{draft.gender === 'male' ? '男' : (draft.gender === 'female' ? '女' : '选择性别')}}</view></picker>
+    <view class="label">主要职业</view><picker range="{{occupations}}" bindchange="changeOccupation"><view class="form-control">{{draft.occupation || '选择主要职业'}}</view></picker>
+    <button class="primary" loading="{{saving}}" disabled="{{saving}}" bindtap="save">保存个人信息</button>
+    <button class="secondary" disabled="{{saving}}" bindtap="cancelEdit">取消</button>
+  </view>
+</view>

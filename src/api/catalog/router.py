@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StrictInt, StringConstraints
 
 from ...service.catalog import CatalogError
 from ..auth.dependencies import get_current_user_id
@@ -26,9 +26,19 @@ def get_catalog(request: Request, response: Response):
     return request.app.state.catalog.list_catalog()
 
 
+@router.get("/api/catalog/birth-decades")
+def get_birth_decades(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return request.app.state.catalog.list_birth_decades()
+
+
 class DecadeSelection(BaseModel):
-    birth_decade: Literal[50, 60, 70]
-    occupation: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)] | None = None
+    """首次选择要求三项齐全，旧目录重试时允许沿用历史空值。"""
+
+    birth_decade: StrictInt
+    occupation: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50, pattern=r"^[^\x00]*$"),
+    ] | None = None
     gender: Literal["male", "female"] | None = None
 
 

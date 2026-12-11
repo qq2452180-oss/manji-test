@@ -91,13 +91,13 @@ afterEach(() => {
 
 describe('prototype library navigation', () => {
   it.each([
-    ['map', '人生轨迹'],
+    ['map', '访谈'],
     ['book', '传记'],
     ['', ''],
   ])('keeps all five destinations in order and marks only the current destination %s', (active, label) => {
     const wrapper = mount(PrototypeNav, { props: { active } });
     expect(wrapper.findAll('a').map(link => [link.text(), link.attributes('href')])).toEqual([
-      ['人生轨迹', './index.html?prototype=1'],
+      ['访谈', './index.html?prototype=1'],
       ['传记', './biography.html?prototype=1'],
       ['小暖', './interview.html?prototype=1'],
       ['家人', './preview.html?prototype=1&kind=family'],

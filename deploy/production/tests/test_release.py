@@ -52,14 +52,26 @@ class ReleaseTests(unittest.TestCase):
         image_id = make_archive(self.archive)
         self.assertEqual(inspect_archive(self.archive, REFERENCE, REVISION)['image_id'], image_id)
 
-    def test_publish_requires_server_database_support_before_packaging(self):
-        for output in ('{"stage":"status"}', '[]', 'invalid status'):
+    def test_server_must_support_migrations_and_topic_sync(self):
+        for output in ('{"stage":"status"}', '[]', '{"database_migrations":true}',
+                       '{"database_migrations":true,"topic_sync":false}', '{"topic_sync":true}'):
             with self.subTest(output=output), patch.object(release, 'ssh', return_value=output):
-                with patch('builtins.print'), self.assertRaises(ValueError):
+                with patch('builtins.print'), self.assertRaisesRegex(ValueError, 'deploy.sh init'):
                     release.verify_server(SimpleNamespace())
-        with patch.object(release, 'ssh', return_value='{"database_migrations":true}'):
+        with patch.object(release, 'ssh', return_value='invalid status'):
+            with patch('builtins.print'), self.assertRaisesRegex(ValueError, '无法读取'):
+                release.verify_server(SimpleNamespace())
+        with patch.object(release, 'ssh', return_value='{"database_migrations":true,"topic_sync":true}'):
             with patch('builtins.print'):
                 release.verify_server(SimpleNamespace())
+
+    def test_publish_stops_before_packaging_for_an_older_server(self):
+        with patch.object(sys, 'argv', ['release.py', 'publish']), patch.object(release, 'WORK', self.root):
+            with patch.object(release, 'package') as package, patch('builtins.print'), patch.dict(os.environ):
+                with patch.object(release, 'ssh', return_value='{"database_migrations":true}') as ssh:
+                    self.assertEqual(release.main(), 1)
+        package.assert_not_called()
+        self.assertEqual([call.args[1] for call in ssh.call_args_list], ['status'])
 
     def test_server_setup_includes_database_backup_module_but_no_private_key(self):
         key = self.root / 'release-key'

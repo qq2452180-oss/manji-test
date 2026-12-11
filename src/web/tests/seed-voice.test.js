@@ -42,7 +42,7 @@ beforeEach(() => {
   vi.stubGlobal('AudioWorkletNode', class {
     constructor() {
       capture = this;
-      this.port = { close: vi.fn() };
+      this.port = { close: vi.fn(), postMessage: vi.fn(() => this.port.onmessage({ data: 'flushed' })) };
       this.connect = vi.fn();
       this.disconnect = vi.fn();
     }
@@ -106,7 +106,7 @@ describe('浏览器实时语音连接', () => {
     socket.onmessage({ data: pcm });
     socket.onmessage({ data: pcm });
     expect(sources[0].buffer.rate).toBe(24000);
-    expect(sources[0].connect.mock.calls).toEqual([[context.destination]]);
+    expect(sources[0].connect.mock.calls).toEqual([[context.destination], [capture, 0, 1]]);
     expect(sources[0].buffer.getChannelData(0)[0]).toBe(-0.5);
     expect(sources[1].start).toHaveBeenCalledWith(1.02);
     socket.event({ type: 'interrupt' });
@@ -115,7 +115,42 @@ describe('浏览器实时语音连接', () => {
     expect(sources[2].start).toHaveBeenCalledWith(1);
   });
 
-  it.each(['listening', 'interrupt'])('仅把暂停续聊的开场音频接入回声参考，%s 后不再接入', async signal => {
+  it('照片续聊在 ready 前不上行麦克风，播报片段都接入回声参考', async () => {
+    const { ready } = await open();
+    const pcm = new ArrayBuffer(640);
+    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    expect(input.connect).not.toHaveBeenCalled();
+    socket.event({ type: 'ready', photo: true }); await ready;
+    socket.event({ type: 'speaking' });
+    socket.onmessage({ data: new ArrayBuffer(960) });
+    expect(sources[0].connect.mock.calls).toEqual([[context.destination], [capture, 0, 1]]);
+    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    expect(socket.send).toHaveBeenLastCalledWith(pcm);
+    socket.event({ type: 'interrupt' });
+    socket.onmessage({ data: new ArrayBuffer(960) });
+    expect(sources[1].connect.mock.calls).toEqual([[context.destination], [capture, 0, 1]]);
+  });
+
+  it('服务端要先播开场时，开场播完才上行麦克风', async () => {
+    const { ready } = await open();
+    const pcm = new ArrayBuffer(640);
+    socket.event({ type: 'ready', opening: true }); await ready;
+    const sent = socket.send.mock.calls.length;
+    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    expect(socket.send).toHaveBeenCalledTimes(sent);
+    expect(onAudioLevel).not.toHaveBeenCalled();
+    socket.event({ type: 'speaking' });
+    socket.onmessage({ data: new ArrayBuffer(960) });
+    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    expect(socket.send).toHaveBeenCalledTimes(sent);
+    sources[0].onended();
+    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    expect(socket.send).toHaveBeenCalledTimes(sent + 1);
+    expect(socket.send).toHaveBeenLastCalledWith(pcm);
+  });
+
+  it.each(['listening', 'interrupt'])('暂停续聊开场与%s后的新播报都接入回声参考', async signal => {
     const { ready } = await open({ owner: 'legacy-token', resume_kind: 'pause_continue', resume_message_id: '7' });
     socket.event({ type: 'ready' }); await ready;
     socket.event({ type: 'speaking' });
@@ -126,7 +161,7 @@ describe('浏览器实时语音连接', () => {
     socket.event({ type: signal });
     socket.event({ type: 'speaking' });
     socket.onmessage({ data: pcm });
-    expect(sources[1].connect.mock.calls).toEqual([[context.destination]]);
+    expect(sources[1].connect.mock.calls).toEqual([[context.destination], [capture, 0, 1]]);
   });
 
   it('获取麦克风改变音频状态时再次恢复，运行后才允许拨号', async () => {
@@ -262,13 +297,15 @@ describe('浏览器实时语音连接', () => {
     expect(socket.close).toHaveBeenCalledOnce();
   });
 
-  it('挂断超时拒绝确认', async () => {
+  it('挂断请求无响应时报告连接超时', async () => {
     const { ready } = await open();
     socket.event({ type: 'ready' }); await ready;
     vi.useFakeTimers();
-    const failed = expect(voice.stop()).rejects.toThrow('确认');
+    capture.port.postMessage.mockImplementationOnce(() => {});
+    const failed = expect(voice.stop()).rejects.toThrow('请求超时');
     await vi.advanceTimersByTimeAsync(13000);
     await failed;
+    expect(socket.send.mock.calls.slice(1)).toEqual([[JSON.stringify({ type: 'stop' })]]);
     expect(socket.close).toHaveBeenCalledOnce();
   });
 
@@ -287,8 +324,31 @@ describe('浏览器实时语音连接', () => {
     socket.event({ type: 'ready' }); await ready;
     const stopped = voice.stop();
     socket.onclose();
-    await expect(stopped).rejects.toThrow('尚未确认');
+    await expect(stopped).rejects.toThrow('语音连接已中断');
     expect(onEvent).not.toHaveBeenCalledWith({ type: 'stopped' });
+  });
+
+  it('用户停止时兼容旧服务返回的尾音未确认状态', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    const stopped = voice.stop();
+    socket.event({ type: 'error', status: 503, code: 'VOICE_TAIL_UNCONFIRMED', message: '末句待核对' });
+    await stopped;
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('停止麦克风后先送缓冲的尾帧，再发停止请求', async () => {
+    const { ready } = await open();
+    socket.event({ type: 'ready' }); await ready;
+    capture.port.postMessage.mockImplementationOnce(() => {});
+    const stopped = voice.stop();
+    expect(stopMicrophoneStream).toHaveBeenCalledWith(stream);
+    expect(capture.port.postMessage).toHaveBeenCalledWith('flush');
+    const tail = new ArrayBuffer(640);
+    capture.port.onmessage({ data: { pcm: tail, level: 0.001 } });
+    capture.port.onmessage({ data: 'flushed' });
+    expect(socket.send.mock.calls.slice(1)).toEqual([[tail], [JSON.stringify({ type: 'stop' })]]);
+    socket.event({ type: 'stopped' }); await stopped;
   });
 
   it('不安全页面、缺少工作线程、非法访谈编号均在打开麦克风前拒绝', async () => {
@@ -346,11 +406,11 @@ it.each([44100, 48000])('采音工作线程在 %d Hz 跨渲染块生成 20ms 的
   const worklet = readFileSync('src/lib/seed-voice-capture.js', 'utf8');
   let Processor;
   runInNewContext(worklet, {
-    sampleRate: deviceRate, AudioWorkletProcessor: class {}, registerProcessor: (_, Ctor) => { Processor = Ctor; },
+    sampleRate: deviceRate, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, Ctor) => { Processor = Ctor; },
   });
   const node = new Processor();
   const frames = [];
-  node.port = { postMessage: frame => frames.push(frame) };
+  node.port.postMessage = frame => frames.push(frame);
   const samples = new Float32Array(deviceRate / 10).fill(-0.5);
   for (let i = 0; i < samples.length; i += 128) node.process([[samples.subarray(i, i + 128)]]);
   expect(frames).toHaveLength(5);
@@ -359,4 +419,11 @@ it.each([44100, 48000])('采音工作线程在 %d Hz 跨渲染块生成 20ms 的
     expect(new DataView(pcm).getInt16(0, true)).toBe(-16384);
     expect(level).toBeCloseTo(0.5);
   }
+  node.process([[new Float32Array(deviceRate / 100).fill(0.001)]]);
+  node.port.onmessage({ data: 'flush' });
+  expect(frames).toHaveLength(7);
+  const tail = new DataView(frames[5].pcm);
+  expect(tail.getInt16(159 * 2, true)).toBe(33);
+  expect(tail.getInt16(160 * 2, true)).toBe(0);
+  expect(frames[6]).toBe('flushed');
 });

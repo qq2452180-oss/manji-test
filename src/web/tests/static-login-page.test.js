@@ -51,7 +51,7 @@ afterEach(() => {
 describe('static phone login isolation', () => {
   it('returns to the static map and hides real-account controls even with debug and protected next parameters', async () => {
     const page = await render();
-    expect(page.get('a.login-back').text()).toContain('返回人生轨迹');
+    expect(page.get('a.login-back').text()).toContain('返回访谈首页');
     expect(page.get('a.login-back').attributes('href')).toBe('./index.html');
     expect(page.get('[data-testid="send-code"]').element.disabled).toBe(false);
     expect(page.find('.member-account-note').exists()).toBe(false);

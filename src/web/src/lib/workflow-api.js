@@ -81,11 +81,14 @@ function responseError(status, body, fallbackMessage = '请求没有成功，请
 
 async function request(path, {
   method = 'GET', body, timeoutMs = REQUEST_TIMEOUT_MS,
-  authenticated = true, accountBound = authenticated, responseType = 'json',
+  authenticated = true, accountBound = authenticated, responseType = 'json', signal,
 } = {}) {
   if (authenticated && !getAuthToken()) assertIdentity(await ensureIdentity());
   const owner = authContext();
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   const accept = responseType === 'blob' ? 'image/jpeg, image/png, image/webp, application/json' : 'application/json';
   const headers = authenticated ? sessionHeaders({ Accept: accept }, owner.token) : { Accept: accept };
@@ -131,6 +134,7 @@ async function request(path, {
     }
     return payload;
   } catch (error) {
+    if (signal?.aborted) throw error;
     if (accountBound) assertContext(owner);
     if (error instanceof ApiError) {
       if (authenticated) handleSessionFailure(error.status, error.code, owner.token);
@@ -142,6 +146,7 @@ async function request(path, {
     throw new ApiError('暂时无法连接慢记服务，请检查网络后重试。', { code: 'NETWORK_ERROR' });
   } finally {
     window.clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -188,8 +193,25 @@ function resourcePath(resource, id, suffix = '') {
   return `/api/${resource}/${normalizeId(id)}${suffix}`;
 }
 
+export function getBasicInfo() {
+  return request('/api/me/basic-info');
+}
+
+export function updateBasicInfo(changes) {
+  return request('/api/me/basic-info', { method: 'PATCH', body: changes });
+}
+
 export async function getCatalog() {
   return normalizeResult(await request('/api/catalog/mine'), true);
+}
+
+export async function getBirthDecades() {
+  const data = await request('/api/catalog/birth-decades', { authenticated: false });
+  const decades = data?.birth_decades;
+  if (!Array.isArray(decades) || !decades.length || !decades.every(Number.isInteger)) {
+    throw new ApiError('暂时无法读取出生年代，请重试。', { code: 'INVALID_RESPONSE' });
+  }
+  return decades;
 }
 
 export async function saveBirthDecade(birthDecade, occupation = null, gender = null) {
@@ -280,8 +302,14 @@ export async function uploadInterviewPhoto(id, file, text = '') {
   return normalizeResult(await request(path, { method: 'POST', body: form }));
 }
 
+function photoResourceId(value) {
+  // Photo references are serialized as BIGINT strings; keep all digits when building the private URL.
+  if (typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n) return value;
+  return normalizeId(value);
+}
+
 export async function getInterviewPhoto(id, mediaId) {
-  return request(resourcePath('interviews', id, `/photos/${normalizeId(mediaId)}`), { responseType: 'blob' });
+  return request(`/api/interviews/${photoResourceId(id)}/photos/${photoResourceId(mediaId)}`, { responseType: 'blob' });
 }
 
 export async function retryInterview(id) {
@@ -313,13 +341,45 @@ export async function getHome() {
 }
 
 export async function getBiography() {
-  return normalizeResult(await request('/api/biography'));
+  const { photos, ...book } = await request('/api/biography');
+  const result = normalizeResult(book);
+  if (photos) result.photos = photos.map(photo => ({
+    media_id: photoResourceId(photo.media_id), session_id: photoResourceId(photo.session_id),
+  }));
+  return result;
+}
+
+export function reviewBiographyChapter(chapterText, { signal } = {}) {
+  return request('/api/biography/ai/review', {
+    method: 'POST', body: { chapter_text: chapterText }, signal,
+  });
+}
+
+export function rewriteBiographyChapter(chapterText, instruction, advice, { signal } = {}) {
+  return request('/api/biography/ai/rewrite', {
+    method: 'POST', body: { chapter_text: chapterText, instruction, advice: advice || undefined }, signal,
+  });
 }
 
 export function saveBiography(body, expectedUpdatedTime) {
   return request('/api/biography', {
     method: 'PATCH', body: { body, expected_updated_time: expectedUpdatedTime },
   });
+}
+
+export function getBiographyCoverPhoto() {
+  return request('/api/biography/cover/photo', { responseType: 'blob' });
+}
+
+export function saveBiographyCover({ title, subtitle, author_name, color, photo, remove_photo }) {
+  const form = new FormData();
+  form.append('title', title);
+  form.append('subtitle', subtitle ?? '');
+  form.append('author_name', author_name ?? '');
+  form.append('color', color);
+  if (photo?.size) form.append('photo', photo, photo.name || 'cover.jpg');
+  if (remove_photo) form.append('remove_photo', 'true');
+  return request('/api/biography/cover', { method: 'PUT', body: form });
 }
 
 export async function getChapter(id) {

@@ -147,6 +147,18 @@ it('does not perform another shutdown when the stopped acknowledgement is emitte
   expect(sync).toHaveBeenCalledTimes(1);
 });
 
+it('lets the end-call dialog read history once after stopping', async () => {
+  const voice = setup(); await voice.start('41');
+  transport.stop.mockImplementationOnce(async () => {
+    events.onEvent({ type: 'stopped' });
+  });
+  expect(await voice.stop({ refreshSession: false })).toBe(true);
+  expect(voice.phase.value).toBe('paused');
+  expect(sync).not.toHaveBeenCalled();
+  expect(onError).not.toHaveBeenCalled();
+  voice.dispose();
+});
+
 it('discards late captions from an interrupted turn when the server supplies turn IDs', async () => {
   const voice = setup(); await voice.start('41');
   const caption = (turnId, text) => events.onEvent({ type: 'caption', role: 'assistant', turn_id: turnId, text });

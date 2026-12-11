@@ -40,7 +40,7 @@
 .decade-actions button { font-size:calc(18px * var(--manji-text-scale,1)); }
 .decade-actions .decade-confirm { flex:0 1 320px; min-height:54px; padding:12px 24px; border-radius:8px; background:#705536; color:white; font-weight:600; text-decoration:none; }
 .decade-actions .decade-confirm:disabled { background:#e7dfd2; color:#706557; }
-.decade-current { margin-top:10px; }
+.decade-current { margin-top:10px; overflow-wrap:anywhere; }
 .decade-current + .decade-hint { margin:0; }
 @media (max-width:759px) {
   #app > main.prototype-home { max-width:680px; padding:0 22px calc(112px + env(safe-area-inset-bottom)); }

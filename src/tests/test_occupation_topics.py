@@ -12,9 +12,10 @@ from src.service.catalog import CatalogError
 from src.service.catalog.occupation_topics import parse_occupation_topics
 from src.service.catalog.templates import read_volumes
 from src.tests.test_guest_auth import guest_database
-from src.tests.test_home import home_app, new_user
+from src.tests.test_home import home_app, new_user, seeded_catalog
 
 
+BASE_TOPIC_COUNT = 145  # 60 后模板
 MODEL_YAML = """full_biography_by_decade:
   decades:
     - decade: 青年
@@ -68,7 +69,7 @@ def wait_for_catalog(client, headers, status):
 @pytest.fixture
 def chapters():
     return [
-        {"id": index, "title": volume["title"], "topics": [
+        {"id": index, "title": volume["title"], "decade_title": volume["decade"], "topics": [
             {**topic, "section_title": section["section"]}
             for section in volume["sections"] for topic in section["topics"]
         ]}
@@ -90,11 +91,19 @@ def test_parse_matches_existing_chapters_and_sections_without_changing_catalog(c
 
 
 def test_pending_occupation_response_can_use_original_volume_titles(chapters):
+    chapters[2]["decade_title"] = "八十年代卷"
+    chapters[3]["decade_title"] = "九十年代卷"
     old_response = MODEL_YAML.replace("decade: 青年", "decade: 八十年代卷").replace(
         "decade: 三十岁前后", "decade: 九十年代卷",
     )
     expected = parse_occupation_topics(MODEL_YAML, chapters)
-    assert parse_occupation_topics(old_response, chapters, birth_decade=60) == expected
+    assert parse_occupation_topics(old_response, chapters) == expected
+
+
+def test_occupation_response_uses_the_current_catalog_label(chapters):
+    chapters[2]["decade_title"] = "自定义青年卷"
+    source = MODEL_YAML.replace("decade: 青年", "decade: 自定义青年卷")
+    assert parse_occupation_topics(source, chapters) == parse_occupation_topics(MODEL_YAML, chapters)
 
 
 @pytest.mark.parametrize("source, message", [
@@ -154,6 +163,7 @@ def test_large_batch_deduplicates_within_batch_across_volumes_and_existing_catal
     assert len(expected) == 8
 
 
+@pytest.mark.usefixtures("seeded_catalog")
 def test_append_persists_private_topics_preserves_originals_and_supports_retries(home_app, monkeypatch):
     monkeypatch.setattr("src.langgraph.node.interview.call_qwen", lambda *_args, **_kwargs: "您还记得第一次备课吗？")
     with TestClient(home_app) as client:
@@ -163,8 +173,8 @@ def test_append_persists_private_topics_preserves_originals_and_supports_retries
         service = home_app.state.catalog
         with pytest.raises(ValueError, match="先选择出生年代"):
             service.append_occupation_topics(unselected, MODEL_YAML)
-        before = client.put("/api/catalog/mine", headers=headers, json={"birth_decade": 60}).json()
-        assert client.put("/api/catalog/mine", headers=other_headers, json={"birth_decade": 60}).json() == before
+        before = service.member_catalog(owner, 60, "教师", "female")
+        assert service.member_catalog(other, 60, "教师", "female") == before
         public_before = service.list_catalog()
         invalid = MODEL_YAML.replace("第一节 市场经济下的职业震荡", "不存在的小节")
         with pytest.raises(ValueError, match="不存在小节"):
@@ -195,6 +205,7 @@ def test_append_persists_private_topics_preserves_originals_and_supports_retries
                 assert client.post("/api/interviews", headers=other_headers,
                                    json={"topic_id": topic["id"]}).status_code == 422
         assert [topic["title"] for topic in additions] == ["第一次独自备课", "课堂上的新办法"]
+        assert all(topic["source"] == "occupation" for topic in additions)
         started = client.post("/api/interviews", headers=headers, json={"topic_id": additions[0]["id"]})
         assert started.status_code == 201, started.text
         assert started.json()["selected_topic"]["id"] == additions[0]["id"]
@@ -202,9 +213,10 @@ def test_append_persists_private_topics_preserves_originals_and_supports_retries
             service.member_catalog(owner, 50)
         assert rejected.value.status_code == 409
         assert service.get_enabled_topic(additions[0]["id"], user_id=owner)["id"] == additions[0]["id"]
-        assert service.member_catalog(owner, 60) == after
+        assert service.member_catalog(owner, 60, "教师") == after
 
 
+@pytest.mark.usefixtures("seeded_catalog")
 @pytest.mark.parametrize("addition_count", [2, 8], ids=["small-batch", "more-than-five"])
 def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home_app, monkeypatch, addition_count):
     started, release = Event(), Event()
@@ -219,12 +231,12 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
     monkeypatch.setattr("src.service.catalog.occupation_topics.call_qwen_thinking", model)
     with TestClient(home_app) as client:
         owner, headers = new_user(client)
-        _, other_headers = new_user(client)
+        other, other_headers = new_user(client)
         path = "/api/catalog/mine"
-        before = client.put(path, headers=other_headers, json={"birth_decade": 60}).json()
+        before = home_app.state.catalog.member_catalog(other, 60, "教师", "female")
         model.assert_not_called()
         for invalid in ("", "   ", "职" * 51, 42):
-            assert client.put(path, headers=headers, json={"birth_decade": 60, "occupation": invalid}).status_code == 422
+            assert client.put(path, headers=headers, json={"birth_decade": 60, "gender": "female", "occupation": invalid}).status_code == 422
         selection = {"birth_decade": 60, "occupation": "教师", "gender": "female"}
         try:
             response = client.put(path, headers=headers, json=selection)
@@ -233,7 +245,7 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
             assert initial["occupation"] == "教师"
             assert initial["gender"] == "female"
             assert initial["occupation_status"] == "generating"
-            assert sum(len(chapter["topics"]) for chapter in initial["chapters"]) == 145
+            assert sum(len(chapter["topics"]) for chapter in initial["chapters"]) == BASE_TOPIC_COUNT
             assert started.wait(1)
             assert client.get(path, headers=headers).json() == initial
             assert client.put(path, headers=headers, json=selection).json() == initial
@@ -242,7 +254,7 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
             release.set()
         catalog = wait_for_catalog(client, headers, "completed")
         assert catalog["gender"] == "female"
-        assert sum(len(chapter["topics"]) for chapter in catalog["chapters"]) == 145 + addition_count
+        assert sum(len(chapter["topics"]) for chapter in catalog["chapters"]) == BASE_TOPIC_COUNT + addition_count
         assert model.call_count == 1
         messages = model.call_args.args[0]
         assert messages[0][0] == "system"
@@ -251,13 +263,13 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
         assert supplied["birth_decade"] == 60
         assert supplied["occupation"] == "教师"
         volumes = supplied["full_biography_by_decade"]["decades"]
-        assert sum(len(section["topics"]) for volume in volumes for section in volume["sections"]) == 145
+        assert sum(len(section["topics"]) for volume in volumes for section in volume["sections"]) == BASE_TOPIC_COUNT
         assert volumes[2]["decade"] == "青年"
         assert volumes[2]["sections"][0]["section"] == "第一节 教育热、文凭热与职业起步"
         assert client.get(path, headers=headers).json() == catalog
         assert client.put(path, headers=headers, json=selection).json() == catalog
         assert model.call_count == 1
-        assert client.put(path, headers=other_headers, json={"birth_decade": 60}).json() == before
+        assert client.get(path, headers=other_headers).json() == before
 
         for changed in (
             {"birth_decade": 60, "occupation": "工人"},
@@ -273,13 +285,14 @@ def test_selection_generates_from_existing_catalog_and_reuses_saved_results(home
         assert model.call_count == 1
 
 
+@pytest.mark.usefixtures("seeded_catalog")
 @pytest.mark.parametrize("failure", [TimeoutError("private model details"), "invalid: [", MODEL_YAML.replace("三十岁前后", "未知卷")])
 def test_generation_failure_keeps_base_topics_and_can_retry(home_app, monkeypatch, failure):
     model = Mock(side_effect=failure) if isinstance(failure, Exception) else Mock(return_value=failure)
     monkeypatch.setattr("src.service.catalog.occupation_topics.call_qwen_thinking", model)
     with TestClient(home_app) as client:
         _, headers = new_user(client)
-        selection = {"birth_decade": 60, "occupation": "教师"}
+        selection = {"birth_decade": 60, "occupation": "教师", "gender": "female"}
         response = client.put("/api/catalog/mine", headers=headers, json=selection)
         assert response.status_code == 200
         assert response.json()["occupation_status"] == "generating"
@@ -287,7 +300,7 @@ def test_generation_failure_keeps_base_topics_and_can_retry(home_app, monkeypatc
         assert "稍后重试" in result["occupation_error"]
         assert "private model details" not in str(result)
         assert result["occupation"] == "教师"
-        assert sum(len(chapter["topics"]) for chapter in result["chapters"]) == 145
+        assert sum(len(chapter["topics"]) for chapter in result["chapters"]) == BASE_TOPIC_COUNT
         saved = client.get("/api/catalog/mine", headers=headers).json()
         assert saved["chapters"] == result["chapters"]
         assert saved["occupation"] == "教师"
@@ -296,13 +309,14 @@ def test_generation_failure_keeps_base_topics_and_can_retry(home_app, monkeypatc
         retried = client.put("/api/catalog/mine", headers=headers, json=selection).json()
         assert "occupation_error" not in retried
         retried = wait_for_catalog(client, headers, "completed")
-        assert sum(len(chapter["topics"]) for chapter in retried["chapters"]) == 153
+        assert sum(len(chapter["topics"]) for chapter in retried["chapters"]) == BASE_TOPIC_COUNT + 8
         assert model.call_count == 2
         assert client.put("/api/catalog/mine", headers=headers, json=selection).json() == retried
         assert client.get("/api/catalog/mine", headers=headers).json() == retried
         assert model.call_count == 2
 
 
+@pytest.mark.usefixtures("seeded_catalog")
 def test_generation_is_serialized_and_selection_stays_locked_while_generating(home_app, monkeypatch):
     started, release = Event(), Event()
 
@@ -318,7 +332,7 @@ def test_generation_is_serialized_and_selection_stays_locked_while_generating(ho
         service = home_app.state.catalog
         try:
             with ThreadPoolExecutor(max_workers=2) as executor:
-                results = list(executor.map(lambda _: service.select_catalog(owner, 60, "教师"), range(2)))
+                results = list(executor.map(lambda _: service.select_catalog(owner, 60, "教师", "female"), range(2)))
                 assert started.wait(1)
                 assert results[0] == results[1]
                 assert results[0]["occupation_status"] == "generating"
@@ -332,7 +346,7 @@ def test_generation_is_serialized_and_selection_stays_locked_while_generating(ho
         service._jobs[(owner, 60, "教师")].result(timeout=5)
         completed = service.member_catalog(owner)
         assert completed["occupation_status"] == "completed"
-        assert sum(len(chapter["topics"]) for chapter in completed["chapters"]) == 147
+        assert sum(len(chapter["topics"]) for chapter in completed["chapters"]) == BASE_TOPIC_COUNT + 2
         assert service._repository.append_occupation_topics(
             owner, MODEL_YAML, birth_decade=60, occupation="教师",
         ) == completed

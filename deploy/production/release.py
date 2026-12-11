@@ -230,8 +230,9 @@ def verify_server(arguments):
         status = json.loads(output)
     except (ValueError, TypeError):
         raise ValueError('无法读取服务器发布工具状态。') from None
-    if not isinstance(status, dict) or status.get('database_migrations') is not True:
-        raise ValueError('服务器部署脚本尚不支持自动数据库迁移。请先执行 ./deploy.sh init，'
+    if (not isinstance(status, dict) or status.get('database_migrations') is not True
+            or status.get('topic_sync') is not True):
+        raise ValueError('发布需要服务器同时支持数据库迁移和话题模板同步。请先执行 ./deploy.sh init，'
                          '上传新安装包并在服务器运行 install-server.sh，再重新发布。')
 
 
@@ -241,7 +242,7 @@ def deploy_package(arguments, filename=None):
     verify_server(arguments)
     if not arguments.uploaded:
         upload(arguments, manifest, archive)
-    step('服务器导入镜像、数据库备份与增量迁移、上线检查、切换和健康验证')
+    step('服务器导入镜像、检查数据库迁移和话题模板、按需备份和更新、切换并验证应用')
     ssh(arguments, 'deploy-local {sha256} {image} {revision} {image_id}'.format(**manifest))
     ssh(arguments, 'status')
 

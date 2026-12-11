@@ -43,6 +43,11 @@ def interview_node(state: WorkflowState) -> WorkflowState:
     history = []
     for message in messages:
         if isinstance(message, HumanMessage) and message.additional_kwargs.get("media_ids"):
+            # 切换到文字访谈后也只沿用用户写下的说明，不把语音照片发给千问。
+            if "voice_photo_pending" in message.additional_kwargs:
+                if message.content:
+                    history.append(HumanMessage(id=message.id, content=message.content))
+                continue
             content = []
             if message.content:
                 content.append({"type": "text", "text": message.content})

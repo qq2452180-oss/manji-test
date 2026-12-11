@@ -3,12 +3,16 @@
 import psycopg
 from psycopg.rows import dict_row
 
+from ..basic_info import BasicInfoRepository
 from .occupation_topics import parse_occupation_topics
-from .templates import decade_titles, ensure_volumes
 
 
 class CatalogSelectionLocked(ValueError):
     """主人公资料已确认，拒绝更换年代、性别或职业。"""
+
+
+class CatalogUnavailable(RuntimeError):
+    """已开放的年代尚无可供选择的话题。"""
 
 
 class CatalogRepository:
@@ -24,6 +28,10 @@ class CatalogRepository:
         with self._connect() as connection:
             return self._chapters(connection, None)
 
+    def list_birth_decades(self) -> list[int]:
+        with self._connect() as connection:
+            return BasicInfoRepository.birth_decades(connection)
+
     def member_catalog(
         self, user_id: int, decade: int | None = None, occupation: str | None = None,
         gender: str | None = None,
@@ -34,6 +42,7 @@ class CatalogRepository:
                 + (" FOR UPDATE" if decade is not None else ""), (user_id,),
             ).fetchone()
             if decade is not None:
+                BasicInfoRepository.validate_birth_decade(connection, decade)
                 if user["birth_decade"] is not None:
                     if (user["birth_decade"], user["occupation"]) != (decade, occupation):
                         raise CatalogSelectionLocked("出生年代和职业已确认，不能修改模板。")
@@ -41,14 +50,20 @@ class CatalogRepository:
                     if gender is not None and user["gender"] != gender:
                         raise CatalogSelectionLocked("主人公资料已确认，不能修改性别。")
                 else:
-                    # 锁住账号后再初始化目录，首次并发提交也只能确定一套选择。
-                    ensure_volumes(connection, decade)
+                    # 只在首次选模板时保存三项资料，重试补题时保留后来编辑的资料。
+                    BasicInfoRepository.save_locked(connection, user_id, {
+                        "birth_decade": decade, "gender": gender, "occupation": occupation,
+                    })
                     user = connection.execute(
                         "UPDATE users SET birth_decade = %s, occupation = %s, gender = %s WHERE id = %s "
                         "RETURNING birth_decade, gender, occupation, occupation_topic_keys",
                         (decade, occupation, gender, user_id),
                     ).fetchone()
-            return self._member_catalog(connection, user_id, user)
+            catalog = self._member_catalog(connection, user_id, user)
+            if decade is not None and not any(chapter["topics"] for chapter in catalog["chapters"]):
+                # 在事务提交前拒绝空目录，首次建档写入的资料也会回滚。
+                raise CatalogUnavailable
+            return catalog
 
     def append_occupation_topics(
         self, user_id: int, source: str, *,
@@ -68,15 +83,15 @@ class CatalogRepository:
             ):
                 return catalog
             chapters = catalog["chapters"]
-            additions = parse_occupation_topics(source, chapters, birth_decade=decade)
+            additions = parse_occupation_topics(source, chapters)
             orders = {chapter["id"]: max((topic["sort_order"] for topic in chapter["topics"]), default=0)
                       for chapter in chapters}
             with connection.cursor() as cursor:
                 for topic in additions:
                     orders[topic["chapter_id"]] += 1
                     cursor.execute(
-                        "INSERT INTO topic (chapter_id, section_title, title, description, sort_order, owner_user_id) "
-                        "VALUES (%s, %s, %s, %s, %s, %s)",
+                        "INSERT INTO topic (chapter_id, section_title, title, description, sort_order, owner_user_id, source) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, 'occupation')",
                         (topic["chapter_id"], topic["section_title"], topic["title"], topic["description"],
                          orders[topic["chapter_id"]], user_id),
                     )
@@ -101,7 +116,7 @@ class CatalogRepository:
     def _chapters(connection, decade: int | None, user_id: int | None = None) -> list[dict]:
         rows = connection.execute(
             "SELECT chapter.id AS chapter_id, chapter.title AS chapter_title, "
-            "chapter.volume_title, topic.section_title, "
+            "chapter.decade_title, chapter.volume_title, topic.section_title, topic.source AS topic_source, "
             "chapter.sort_order AS chapter_sort_order, topic.id AS topic_id, "
             "topic.title AS topic_title, topic.description AS topic_description, "
             "topic.sort_order AS topic_sort_order "
@@ -112,24 +127,24 @@ class CatalogRepository:
         ).fetchall()
         chapters = {}
         for row in rows:
-            chapter = chapters.setdefault(row["chapter_id"], {
-                "id": row["chapter_id"], "title": row["chapter_title"],
-                "sort_order": row["chapter_sort_order"], "topics": [],
-                **({"volume_title": row["volume_title"]} if decade else {}),
-            })
+            chapter_id = row["chapter_id"]
+            if chapter_id not in chapters:
+                chapter = {
+                    "id": chapter_id, "title": row["chapter_title"],
+                    "sort_order": row["chapter_sort_order"], "topics": [],
+                }
+                if decade is not None:
+                    chapter["volume_title"] = row["volume_title"]
+                    if row["decade_title"]:
+                        chapter["decade_title"] = row["decade_title"]
+                chapters[chapter_id] = chapter
             if row["topic_id"] is not None:
-                chapter["topics"].append({
+                chapters[chapter_id]["topics"].append({
                     "id": row["topic_id"], "chapter_id": row["chapter_id"],
                     "title": row["topic_title"], "description": row["topic_description"],
                     "sort_order": row["topic_sort_order"],
-                    **({"section_title": row["section_title"]} if decade else {}),
+                    **({"section_title": row["section_title"], "source": row["topic_source"]} if decade else {}),
                 })
-        if decade is not None:
-            titles = decade_titles(decade)
-            for chapter in chapters.values():
-                short_title = titles.get(chapter["volume_title"]) or titles.get(chapter["title"])
-                if short_title:
-                    chapter["decade_title"] = short_title
         return list(chapters.values())
 
     def get_enabled_topic(self, topic_id: int, *, user_id: int | None = None) -> dict | None:

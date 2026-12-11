@@ -10,6 +10,7 @@ from ..interview import InterviewError
 class Turn:
     key: str
     greeting: bool = False
+    photo_message_id: str | None = None
     input_started: bool = False
     response_started: bool = False
     draft: str = ""
@@ -44,6 +45,12 @@ class Turns:
         turn = Turn(f"{self.dialog_id}:{self.sequence}")
         self.pending.append(turn)
         return turn
+
+    def begin_photo(self, message_id):
+        # 上传时已经保存过用户消息，首轮的识别和回复都属于这张照片。
+        turn = self._new()
+        turn.photo_message_id = message_id
+        turn.input_saved = True
 
     def _match(self, event, fields):
         matches = {self.by_id[(field, event[field])] for field in fields

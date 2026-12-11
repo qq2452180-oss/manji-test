@@ -75,7 +75,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="prototype-story" data-testid="connected-story-page">
     <header class="prototype-story-header">
-      <PageBack class="prototype-story-back" :href="homeUrl(topic?.chapter_id || story?.chapter_id)">返回人生轨迹</PageBack>
+      <PageBack class="prototype-story-back" :href="homeUrl(topic?.chapter_id || story?.chapter_id)">返回访谈首页</PageBack>
     </header>
     <div v-if="visible" class="prototype-story-reading">
       <template v-if="story && !authChanged">
@@ -92,7 +92,7 @@ onBeforeUnmount(() => {
         <h1>{{ loading ? '正在读取故事…' : '暂时无法打开这篇故事' }}</h1>
         <p v-if="error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
         <button v-if="!loading && storyId && !authChanged" class="prototype-story-action" type="button" data-testid="retry-story" @click="load">重新读取</button>
-        <a v-else-if="!loading" class="prototype-story-action" :href="homeUrl()">返回人生轨迹</a>
+        <a v-else-if="!loading" class="prototype-story-action" :href="homeUrl()">返回访谈首页</a>
       </section>
     </div>
   </main>

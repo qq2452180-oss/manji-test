@@ -1,10 +1,12 @@
 """传记 MVP：真实隔离数据库中的成文、全文融合和读取。"""
 
 import json
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
+from PIL import Image
 import psycopg
 from psycopg.rows import dict_row
 import pytest
@@ -49,8 +51,6 @@ def success(response, status=200):
 
 
 def begin(client, headers, text=FIRST, *, topic_id=None):
-    if topic_id:
-        success(client.put("/api/catalog/mine", headers=headers, json={"birth_decade": 70}))
     started = success(client.post("/api/interviews", headers=headers, json={
         "resume_mode": "text", **({"topic_id": topic_id} if topic_id else {}),
     }), 201)
@@ -130,7 +130,7 @@ def test_chapter_and_global_stories_share_full_text_merger(
     guest_database, models, tmp_path,
 ):
     with TestClient(app(guest_database, tmp_path)) as client:
-        _, headers = new_user(client)
+        _, headers = new_user(client, with_catalog=True)
         first_path = begin(client, headers, topic_id=1)
         first = success(client.post(first_path + "/finish", headers=headers))
         assert first["chapter_id"] == 1
@@ -145,6 +145,45 @@ def test_chapter_and_global_stories_share_full_text_merger(
         book = biography(client, headers)
         assert book["body"] == FIRST + "\n\n" + SECOND
         assert [row["story_id"] for row in success(client.get("/api/chapters/1", headers=headers))["stories"]] == [first["story_id"]]
+
+
+def test_second_interview_can_reorder_two_illustrated_stories(guest_database, models, tmp_path):
+    with TestClient(app(guest_database, tmp_path)) as client:
+        _, headers = new_user(client)
+
+        def upload(path, caption, color):
+            stream = BytesIO()
+            Image.new("RGB", (3, 4), color).save(stream, format="PNG")
+            success(client.post(path + "/photos", headers=headers, data={"text": caption},
+                                files={"photo": ("old.png", stream.getvalue(), "image/png")}), 201)
+            record = success(client.get(path, headers=headers))
+            return str(next(message["image_ids"][0] for message in record["messages"] if message["image_ids"]))
+
+        # 先讲工作，再讲童年；第二次成书时旧照片要随新的章节顺序移动。
+        work = begin(client, headers, SECOND)
+        work_photo = upload(work, "这是我和师傅的合影。", "blue")
+        work_section = f"二、进城工作\n\n{SECOND}\n\n[[photo:{work_photo}]]"
+        models.writer.return_value = json.dumps({"title": "工作", "body": SECOND})
+        models.merger.side_effect = None
+        models.merger.return_value = json.dumps({"body": work_section})
+        success(client.post(work + "/finish", headers=headers))
+
+        childhood = begin(client, headers, FIRST)
+        childhood_photo = upload(childhood, "这是小时候和伙伴们在家门口。", "red")
+        models.writer.return_value = json.dumps({"title": "童年", "body": FIRST})
+        combined = f"一、童年\n\n{FIRST}\n\n[[photo:{childhood_photo}]]\n\n{work_section}"
+        models.merger.return_value = json.dumps({"body": combined})
+        success(client.post(childhood + "/finish", headers=headers))
+        material = json.loads(models.merger.call_args.args[0][-1][1])
+        assert material["existing_biography"] == work_section
+        assert [item["media_id"] for item in material["photos"]] == [childhood_photo]
+
+        book = biography(client, headers)
+        assert book["body"] == combined
+        assert book["photos"] == [
+            {"media_id": childhood_photo, "session_id": childhood.rsplit("/", 1)[1]},
+            {"media_id": work_photo, "session_id": work.rsplit("/", 1)[1]},
+        ]
 
 
 def test_failed_merge_preserves_story_and_old_book_then_retries_after_restart(
@@ -205,7 +244,7 @@ def test_supplement_updates_same_story_and_biography(
 ):
     updated = FIRST + "\n\n" + "其中一位伙伴后来和我一起进城工作。"
     with TestClient(app(guest_database, tmp_path)) as client:
-        owner, headers = new_user(client)
+        owner, headers = new_user(client, with_catalog=True)
         original_path = begin(client, headers, topic_id=1)
         original = success(client.post(original_path + "/finish", headers=headers))
         supplement = success(client.post("/api/interviews", headers=headers, json={

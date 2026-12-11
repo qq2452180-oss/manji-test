@@ -2,9 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import WorkflowNav from '../components/WorkflowNav.vue';
 import ProfileIcon from '../components/ProfileIcon.vue';
+import BasicInfoEditor from '../components/BasicInfoEditor.vue';
 import PageBack from '../components/PageBack.vue';
 import { getCurrentUser, logout } from '../lib/api.js';
-import { getCatalog } from '../lib/workflow-api.js';
+import { getBasicInfo } from '../lib/workflow-api.js';
+import { formatBasicInfo } from '../lib/basic-info.js';
 import { useWorkflowRead } from '../composables/workflow-read.js';
 import { homeUrl, loginUrl } from '../lib/workflow-navigation.js';
 import { FONT_SIZE_OPTIONS, getFontSize, setFontSize, subscribeFontSize } from '../lib/font-size.js';
@@ -17,17 +19,16 @@ const member = computed(() => user.value?.is_guest === false && !authRequired.va
 const titles = { home: '我的', information: '个人信息', help: '使用帮助', about: '关于慢记' };
 function locationView() { const key = location.hash.slice(1); return Object.hasOwn(titles, key) ? key : 'home'; }
 const view = ref(locationView()), heading = ref(null);
+const isDetail = computed(() => member.value && view.value !== 'home');
 const profile = ref(null), profileLoading = ref(false), profileError = ref(''), profileAuthRequired = ref(false);
 const fontSize = ref(getFontSize()), fontStatus = ref(''), fontSaved = ref(true);
 const currentFontLabel = computed(() => FONT_SIZE_OPTIONS.find(option => option.value === fontSize.value)?.label || '标准');
 const profileSummary = computed(() => {
   if (profileLoading.value) return '正在读取主人公资料…';
   if (profileError.value) return '资料暂时无法读取，点击查看';
-  const parts = [profile.value?.birth_decade ? `${profile.value.birth_decade} 后` : '',
-    ({ male: '男', female: '女' })[profile.value?.gender] || '', profile.value?.occupation || ''].filter(Boolean);
-  return parts.length ? `主人公：${parts.join(' · ')}` : '主人公资料尚未填写';
+  const summary = formatBasicInfo(profile.value);
+  return summary ? `主人公：${summary}` : '主人公资料尚未填写';
 });
-const genderLabel = computed(() => ({ male: '男', female: '女' })[profile.value?.gender] || '未填写');
 const signOutDialog = ref(null), signOutTrigger = ref(null), signingOut = ref(false), signOutError = ref('');
 let alive = true, profileVersion = 0, signOutVersion = 0, returnTarget = null, unsubscribeFont = () => {};
 
@@ -36,7 +37,7 @@ async function loadProfile() {
   const version = ++profileVersion;
   profileLoading.value = true; profileError.value = ''; profileAuthRequired.value = false;
   try {
-    const result = await getCatalog();
+    const result = await getBasicInfo();
     if (alive && version === profileVersion) profile.value = result;
   } catch (cause) {
     if (alive && version === profileVersion) {
@@ -114,10 +115,8 @@ onBeforeUnmount(() => {
     <div :class="{ 'connected-profile-content': !family }">
       <header v-if="family" class="prototype-library-header"><h1>家人</h1></header>
       <header v-else class="connected-profile-header">
-        <div class="connected-profile-heading">
-          <PageBack v-if="member && view !== 'home'" as="button" type="button" data-testid="profile-back" @click="showView('home')">返回我的</PageBack>
-          <h1 ref="heading" tabindex="-1">{{ member ? titles[view] : '我的' }}</h1>
-        </div>
+        <h1 ref="heading" tabindex="-1" :class="{ 'sr-only': isDetail }">{{ isDetail ? titles[view] : '我的' }}</h1>
+        <PageBack v-if="isDetail" as="button" type="button" data-testid="profile-back" @click="showView('home')">返回我的</PageBack>
         <span class="connected-profile-brand"><ProfileIcon name="clock" />慢记</span>
       </header>
       <p v-if="family" class="prototype-family-empty">家人功能后续开放</p>
@@ -162,20 +161,26 @@ onBeforeUnmount(() => {
               <p>{{ profileAuthRequired ? '登录状态已失效，请重新登录后查看资料。' : profileError }}</p>
               <a v-if="profileAuthRequired" :href="loginUrl()">重新登录 →</a><button v-else type="button" class="connected-retry" data-testid="retry-profile-information" @click="loadProfile">重新读取资料</button>
             </div>
+            <BasicInfoEditor v-else-if="profile?.birth_decade" :profile="profile" @saved="profile = $event" />
             <template v-else>
-              <dl class="connected-profile-facts"><div><dt>出生年代</dt><dd>{{ profile?.birth_decade ? `${profile.birth_decade} 后` : '未填写' }}</dd></div><div><dt>性别</dt><dd>{{ genderLabel }}</dd></div><div><dt>主要职业</dt><dd>{{ profile?.occupation || '未填写' }}</dd></div></dl>
-              <p class="connected-profile-caption">这里记录的是故事主人公的信息。</p>
-              <a v-if="!profile?.birth_decade" class="connected-profile-primary" :href="homeUrl()">填写主人公资料</a>
+              <p class="connected-profile-caption">请先填写出生年代、性别和主要职业。</p>
+              <a class="connected-profile-primary" :href="homeUrl()">填写主人公资料</a>
             </template>
             <h2 class="connected-profile-detail-heading">登录账号</h2>
-            <dl class="connected-profile-facts"><div><dt>账号状态</dt><dd>已登录</dd></div></dl>
+            <dl class="connected-profile-facts">
+              <div><dt>手机号</dt><dd>{{ user.masked_phone || '未绑定' }}</dd></div>
+            </dl>
             <button type="button" class="connected-profile-primary" @click="showView('home')">返回我的</button>
           </section>
           <section v-else-if="view === 'help'" class="connected-profile-detail" aria-label="使用帮助">
             <h2>慢慢来，一步一步说</h2>
             <div class="connected-profile-faq">
-              <details open><summary>怎么开始讲故事？</summary><p>点底部的「小暖」，选择语音或文字，就可以开始讲述。</p></details>
-              <details><summary>讲过的内容在哪里？</summary><p>已经整理好的故事，可以从「人生轨迹」中的对应话题或「传记」中找到。</p></details>
+              <details open>
+                <summary>故事从哪儿讲起？</summary>
+                <p>还没想好讲什么，就点底部的「访谈」，选一段时光，再挑个话题慢慢聊。</p>
+                <p>想好了，点「小暖」，说话或打字都行。</p>
+              </details>
+              <details><summary>讲过的内容在哪里？</summary><p>已经整理好的故事，可以从「访谈」中的对应话题或「传记」中找到。</p></details>
               <details><summary>字太小，看不清怎么办？</summary><p>回到「我的」，选择「大字」或「特大」。页面文字和故事正文会随之变大，当前浏览器会记住您的选择。</p></details>
             </div>
             <button type="button" class="connected-profile-primary" @click="showView('home')">返回我的</button>

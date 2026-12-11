@@ -181,6 +181,8 @@ def me(
     user: dict = Depends(get_session_user), token: str | None = Depends(request_token), browser: bool = Depends(cookie_mode),
 ) -> dict:
     result = {"user_id": user["id"], "is_guest": user["is_guest"]}
+    if not user["is_guest"] and user.get("masked_phone"):
+        result["masked_phone"] = user["masked_phone"]
     if browser:
         result["session_id"] = public_session_id(token)
     return result

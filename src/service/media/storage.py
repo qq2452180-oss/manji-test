@@ -12,7 +12,7 @@ from pathlib import Path
 from .errors import MediaNotFoundError, MediaStorageError
 
 
-_KEY = re.compile(r"[0-9a-f]{32}\.(?:jpg|png|webp)\Z")
+_KEY = re.compile(r"[0-9a-f]{32}\.(?:jpg|png|webp|seed\.jpg)\Z")
 _WEB_ROOT = Path(__file__).resolve().parents[3] / "web"
 
 

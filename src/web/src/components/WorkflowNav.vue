@@ -3,7 +3,7 @@ import { homeUrl, biographyUrl, interviewUrl } from '../lib/workflow-navigation.
 import '../styles/prototype-nav.css';
 defineProps({ active: { type: String, default: 'map' } });
 const items = [
-  { key: 'map', label: '人生轨迹', href: homeUrl() },
+  { key: 'map', label: '访谈', href: homeUrl() },
   { key: 'book', label: '传记', href: biographyUrl() },
   { key: 'xiaonuan', label: '小暖', href: interviewUrl() },
   { key: 'family', label: '家人', href: './preview.html' },

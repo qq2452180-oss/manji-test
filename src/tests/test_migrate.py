@@ -44,9 +44,18 @@ SCHEMA_FILES = (
     "content/0016_occupation_selection.sql",
     "account/0017_gender_selection.sql",
     "content/0018_chapter_stage_titles.sql",
+    "account/0019_user_basic_info.sql",
+    "content/0020_chapter_decade_labels.sql",
+    "content/0021_template_keys.sql",
+    "content/0022_restore_chapter_volume_titles.sql",
+    "content/0023_birth_decades.sql",
+    "content/0024_topic_source.sql",
+    "content/0025_chapter_decade_title.sql",
+    "content/0026_biography_cover.sql",
 )
 BUSINESS_TABLES = {
     "users", "interview_sessions", "media", "user_profiles", "life_events", "chapter", "story", "topic", "story_revisions", "biography", "rtc_calls",
+    "user_basic_info", "biography_cover",
 }
 
 
@@ -176,7 +185,10 @@ def test_fresh_schema_creates_empty_business_tables_and_repeat_does_not_write(da
         tables = connection.execute(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
         ).fetchall()
-        assert {row[0] for row in tables} == BUSINESS_TABLES | {"src_schema_migrations"}
+        assert {row[0] for row in tables} == BUSINESS_TABLES | {"src_schema_migrations", "birth_decade_options"}
+        assert connection.execute(
+            "SELECT birth_decade FROM birth_decade_options ORDER BY birth_decade"
+        ).fetchall() == [(50,), (60,), (70,)]
         assert connection.execute("SELECT to_regclass('interview_context_id_migration_backup')").fetchone() == (None,)
         for table in BUSINESS_TABLES:
             assert connection.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(table))).fetchone() == (0,)
@@ -208,8 +220,8 @@ def test_chapter_and_topic_defaults_and_required_description_and_relationship(da
     with psycopg.connect(database_url, autocommit=True) as connection:
         apply_migrations(connection)
         for table, expected_columns in {
-            "chapter": {"id", "title", "sort_order", "is_enabled", "birth_decade", "volume_title"},
-            "topic": {"id", "chapter_id", "title", "description", "sort_order", "is_enabled", "section_title", "owner_user_id"},
+            "chapter": {"id", "title", "sort_order", "is_enabled", "birth_decade", "volume_title", "decade_title", "template_key"},
+            "topic": {"id", "chapter_id", "title", "description", "sort_order", "is_enabled", "section_title", "owner_user_id", "template_key", "source"},
         }.items():
             columns = connection.execute(
                 "SELECT column_name FROM information_schema.columns "
@@ -260,7 +272,9 @@ def test_chapter_and_topic_defaults_and_required_description_and_relationship(da
             ("FOREIGN KEY (chapter_id) REFERENCES chapter(id) ON DELETE RESTRICT",),
             ("FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE RESTRICT",),
         }
-        assert connection.execute("SELECT owner_user_id FROM topic WHERE id = %s", (topic_id,)).fetchone() == (None,)
+        assert connection.execute(
+            "SELECT owner_user_id, source FROM topic WHERE id = %s", (topic_id,)
+        ).fetchone() == (None, "template")
 
 
 def test_context_constraint_accepts_integer_ids_and_preserves_metadata(database_url):
@@ -356,8 +370,8 @@ def test_failure_rolls_back_all_tables_function_and_ledger(database_url, schema_
         assert apply_migrations(connection) == current_versions()
 
 
-@pytest.mark.parametrize("table", ["user_profiles", "life_events", "topic"])
-def test_schema_check_requires_memory_and_topic_tables(database_url, table):
+@pytest.mark.parametrize("table", ["user_profiles", "life_events", "topic", "birth_decade_options"])
+def test_schema_check_requires_application_tables(database_url, table):
     with psycopg.connect(database_url, autocommit=True) as connection:
         apply_migrations(connection)
         connection.execute(sql.SQL("DROP TABLE {} CASCADE").format(sql.Identifier(table)))
@@ -369,12 +383,13 @@ def test_schema_check_requires_memory_and_topic_tables(database_url, table):
 
 @pytest.mark.parametrize("table,column", [
     ("story", "summary"), ("user_profiles", "profile_data"), ("life_events", "summary"),
-    ("chapter", "is_enabled"), ("topic", "description"),
+    ("chapter", "is_enabled"), ("chapter", "decade_title"), ("topic", "description"),
+    ("topic", "source"), ("user_basic_info", "real_name"),
 ])
 def test_schema_check_detects_missing_application_column(database_url, table, column):
     with psycopg.connect(database_url, autocommit=True) as connection:
         apply_migrations(connection)
-        connection.execute(sql.SQL("ALTER TABLE {} DROP COLUMN {}").format(sql.Identifier(table), sql.Identifier(column)))
+        connection.execute(sql.SQL("ALTER TABLE {} DROP COLUMN {} CASCADE").format(sql.Identifier(table), sql.Identifier(column)))
         with pytest.raises(MigrationError, match="incomplete"):
             check_schema(connection)
 
@@ -400,7 +415,7 @@ def test_cli_initialize_and_check_succeed(database_url, monkeypatch, capsys):
         database, address, port = connection.execute(
             "SELECT current_database(), inet_server_addr()::text, inet_server_port()",
         ).fetchone()
-        assert report == {"pending_versions": current_versions(), "database": database,
+        assert report == {"pending_versions": current_versions(), "topic_sync": True, "database": database,
                           "server_address": address, "server_port": port}
         assert connection.execute("SELECT to_regclass('src_schema_migrations')").fetchone() == (None,)
     assert main([]) == 0
@@ -579,19 +594,25 @@ def test_catalog_upgrade_from_0013_preserves_existing_rows_and_plan_does_not_wri
         check_schema(connection)
 
 
+def _install_previous_schema(connection, version):
+    """安装旧结构和迁移记录，避免用当前版本的必需列校验旧结构。"""
+    with connection.transaction():
+        connection.execute(
+            "CREATE TABLE src_schema_migrations (version TEXT PRIMARY KEY, filename TEXT NOT NULL, "
+            "checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+        )
+        for migration in load_migrations()[:version]:
+            connection.execute(migration.sql, prepare=False)
+            connection.execute(
+                "INSERT INTO src_schema_migrations(version, filename, checksum) VALUES (%s, %s, %s)",
+                (migration.version, migration.filename, migration.checksum),
+            )
+
+
 def test_gender_upgrade_preserves_existing_profiles_and_rejects_invalid_values(database_url):
     with psycopg.connect(database_url, autocommit=True) as connection:
         with connection.transaction():
-            connection.execute(
-                "CREATE TABLE src_schema_migrations (version TEXT PRIMARY KEY, filename TEXT NOT NULL, "
-                "checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-            )
-            for migration in load_migrations()[:16]:
-                connection.execute(migration.sql, prepare=False)
-                connection.execute(
-                    "INSERT INTO src_schema_migrations(version, filename, checksum) VALUES (%s, %s, %s)",
-                    (migration.version, migration.filename, migration.checksum),
-                )
+            _install_previous_schema(connection, 16)
             owner = connection.execute(
                 "INSERT INTO users(username,password,birth_decade,occupation,occupation_topic_keys) "
                 "VALUES ('gender-upgrade','hash',60,'教师',ARRAY['60:教师']) RETURNING id",
@@ -611,11 +632,9 @@ def test_gender_upgrade_preserves_existing_profiles_and_rejects_invalid_values(d
         check_schema(connection)
 
 
-def test_stage_title_upgrade_renames_each_cohort_in_place(database_url, schema_directory):
-    for filename in SCHEMA_FILES[17:]:
-        (schema_directory / filename).unlink()
+def test_stage_title_upgrade_renames_each_cohort_in_place(database_url):
     with psycopg.connect(database_url, autocommit=True) as connection:
-        apply_migrations(connection, directory=schema_directory)
+        _install_previous_schema(connection, 17)
         old_chapters = connection.execute(
             "INSERT INTO chapter (birth_decade, sort_order, title, volume_title) VALUES "
             "(50, 6, '零零年代卷', '知命沉淀'), (60, 5, '零零年代卷', '知命前后'), "
@@ -640,9 +659,180 @@ def test_stage_title_upgrade_renames_each_cohort_in_place(database_url, schema_d
         assert connection.execute(
             "SELECT id, birth_decade, sort_order, volume_title, title FROM chapter ORDER BY id"
         ).fetchall() == [(*row, titles[row[1]]) for row in sorted(old_chapters)]
-        assert connection.execute("SELECT * FROM topic").fetchall() == [topic]
+        assert connection.execute("SELECT * FROM topic").fetchall() == [(*topic, None, "template")]
         assert connection.execute("SELECT * FROM story").fetchall() == [story]
         assert apply_migrations(connection) == []
+
+
+def test_decade_labels_upgrade_preserves_ids_custom_labels_and_other_chapters(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        _install_previous_schema(connection, 19)
+        rows = connection.execute(
+            "INSERT INTO chapter (birth_decade, title, volume_title, sort_order) VALUES "
+            "(50, '晚年生活', '桑榆晚晴：一零年代后的晚年人生', 1), "
+            "(60, '近些年', '二零年代卷', 2), "
+            "(70, '童年', '稚岁初蒙：七十年代的童年底色', 30), "
+            "(60, '童年', NULL, 15), (70, '少年', '我的校园', 5), "
+            "(70, '特别回忆', NULL, 6), (NULL, '童年', '老家', 7) "
+            "RETURNING id, title, sort_order"
+        ).fetchall()
+        assert plan_migrations(connection) == current_versions()[19:]
+        query = "SELECT id, title, sort_order, volume_title FROM chapter ORDER BY id"
+        with connection.transaction(force_rollback=True):
+            connection.execute(load_migrations()[19].sql, prepare=False)
+            labels = ["2010年至今", "2020年代", "1970年代", "1960年代", "我的校园", None, "老家"]
+            assert connection.execute(query).fetchall() == [(*row, label) for row, label in zip(rows, labels)]
+
+        assert apply_migrations(connection) == current_versions()[19:]
+        restored = [
+            "桑榆晚晴：一零年代后的晚年人生", "晚年回望：二零年代以后的人生",
+            "稚岁初蒙：七十年代的童年底色", "童年初记：六十年代的社会启蒙", "我的校园", None, "老家",
+        ]
+        assert connection.execute(query).fetchall() == [(*row, label) for row, label in zip(rows, restored)]
+        assert apply_migrations(connection) == []
+        check_schema(connection)
+
+
+def test_template_keys_bind_existing_public_rows_by_content(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        _install_previous_schema(connection, 20)
+        owner = connection.execute(
+            "INSERT INTO users (username, password) VALUES ('author', 'hash') RETURNING id"
+        ).fetchone()[0]
+        chapters = connection.execute(
+            "INSERT INTO chapter (birth_decade, title, sort_order) VALUES "
+            "(NULL, '童年', 1), (70, '自建章节', 2), (70, '童年', 99) RETURNING id"
+        ).fetchall()
+        childhood = chapters[2][0]
+        rows = connection.execute(
+            "INSERT INTO topic (chapter_id, section_title, title, description, sort_order, owner_user_id) VALUES "
+            "(%s, '第一节 出生与家庭起点', '姓名的由来与时代印记', '已有描述', 1, NULL), "
+            "(%s, '第一节 出生与家庭起点', '出生的时代场景', '个性化描述', 2, %s), "
+            "(%s, '第一节 出生与家庭起点', '我的自定义话题', '已有描述', 3, NULL), "
+            "(%s, '第一节 出生与家庭起点', '出生的时代场景', '已有描述', 99, NULL) "
+            "RETURNING id, chapter_id, title, description, sort_order, owner_user_id",
+            (childhood, childhood, owner, childhood, childhood),
+        ).fetchall()
+        story = connection.execute(
+            "INSERT INTO story (user_id, title, body, chapter_id) VALUES (%s, '故事', '正文', %s) RETURNING *",
+            (owner, childhood),
+        ).fetchone()
+        assert apply_migrations(connection) == current_versions()[20:]
+        assert connection.execute("SELECT id, template_key FROM chapter ORDER BY id").fetchall() == [
+            (*chapters[0], None), (*chapters[1], None), (childhood, "c70_001"),
+        ]
+        assert connection.execute(
+            "SELECT id, chapter_id, title, description, sort_order, owner_user_id, template_key FROM topic ORDER BY id"
+        ).fetchall() == [(*row, key) for row, key in zip(rows, ["t70_002", None, None, "t70_001"])]
+        assert connection.execute("SELECT * FROM story").fetchall() == [story]
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            connection.execute("UPDATE chapter SET template_key = 'c70_001' WHERE id = %s", chapters[1])
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            connection.execute("UPDATE topic SET template_key = 't70_001' WHERE id = %s", (rows[2][0],))
+        assert apply_migrations(connection) == []
+
+
+def test_birth_decade_options_apply_to_accounts_chapters_and_basic_info(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        _install_previous_schema(connection, 22)
+        owner = connection.execute(
+            "INSERT INTO users (username, password, birth_decade) VALUES ('member', 'hash', 70) RETURNING id"
+        ).fetchone()[0]
+        connection.execute("INSERT INTO chapter (title, birth_decade) VALUES ('童年', 70)")
+        connection.execute(
+            "INSERT INTO user_basic_info (user_id, birth_decade, gender, occupation) VALUES (%s, 70, 'male', '教师')",
+            (owner,),
+        )
+        assert apply_migrations(connection) == current_versions()[22:]
+        tables = ["users", "chapter", "user_basic_info"]
+        update = sql.SQL("UPDATE {} SET birth_decade = 80 RETURNING birth_decade")
+        for table in tables:
+            with pytest.raises(psycopg.errors.ForeignKeyViolation):
+                connection.execute(update.format(sql.Identifier(table)))
+        connection.execute("INSERT INTO birth_decade_options (birth_decade) VALUES (80)")
+        for table in tables:
+            assert connection.execute(update.format(sql.Identifier(table))).fetchall() == [(80,)]
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            connection.execute("DELETE FROM birth_decade_options WHERE birth_decade = 80")
+
+
+def test_topic_source_backfill_legacy_writes_and_manual_ownership(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        _install_previous_schema(connection, 23)
+        owner = connection.execute(
+            "INSERT INTO users (username, password) VALUES ('member', 'hash') RETURNING id"
+        ).fetchone()[0]
+        chapter = connection.execute("INSERT INTO chapter (title) VALUES ('童年') RETURNING id").fetchone()[0]
+        legacy_insert = "INSERT INTO topic (chapter_id, title, description, owner_user_id) VALUES (%s, %s, '描述', %s)"
+        connection.execute(legacy_insert, (chapter, "通用话题", None))
+        connection.execute(legacy_insert, (chapter, "职业话题", owner))
+        assert apply_migrations(connection) == current_versions()[23:]
+        assert connection.execute("SELECT title, source, owner_user_id FROM topic ORDER BY id").fetchall() == [
+            ("通用话题", "template", None), ("职业话题", "occupation", owner),
+        ]
+        assert connection.execute(
+            legacy_insert + " RETURNING source", (chapter, "旧版职业补题", owner)
+        ).fetchone() == ("occupation",)
+        insert = (
+            "INSERT INTO topic (chapter_id, title, description, source, owner_user_id, template_key) "
+            "VALUES (%s, '新话题', '描述', %s, %s, %s) RETURNING source"
+        )
+        for source in ("occupation", "manual"):
+            assert connection.execute(insert, (chapter, source, owner, None)).fetchone() == (source,)
+        for values in [
+            ("template", owner, None), ("occupation", None, None), ("manual", None, None),
+            ("occupation", owner, "t70_001"), ("manual", owner, "t70_002"), ("unknown", owner, None),
+        ]:
+            with pytest.raises(psycopg.errors.CheckViolation):
+                connection.execute(insert, (chapter, *values))
+
+
+def test_basic_info_upgrade_preserves_users_without_creating_profiles(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        _install_previous_schema(connection, 18)
+        connection.execute(
+            "INSERT INTO users (username, password, birth_decade, gender, occupation) VALUES "
+            "('complete', 'hash', 70, 'female', '教师'), ('partial', 'hash', 60, NULL, NULL)"
+        )
+        before = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
+        assert plan_migrations(connection) == current_versions()[18:]
+        assert apply_migrations(connection) == current_versions()[18:]
+        assert connection.execute("SELECT * FROM users ORDER BY id").fetchall() == before
+        assert connection.execute("SELECT * FROM user_basic_info").fetchall() == []
+        assert apply_migrations(connection) == []
+        check_schema(connection)
+
+
+def test_basic_info_enforces_required_fields_and_one_row_per_user(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        apply_migrations(connection)
+        owner = connection.execute(
+            "INSERT INTO users (username, password) VALUES ('member', 'hash') RETURNING id"
+        ).fetchone()[0]
+        insert = "INSERT INTO user_basic_info (user_id, birth_decade, gender, occupation) VALUES (%s, %s, %s, %s)"
+        for values in [(None, 'male', '教师'), (70, None, '教师'), (70, 'male', None)]:
+            with pytest.raises(psycopg.errors.NotNullViolation):
+                connection.execute(insert, (owner, *values))
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            connection.execute(insert, (owner, 80, 'male', '教师'))
+        for values in [(70, 'unknown', '教师'), (70, 'male', ''), (70, 'male', '   ')]:
+            with pytest.raises(psycopg.errors.CheckViolation):
+                connection.execute(insert, (owner, *values))
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            connection.execute(insert, (owner + 1, 50, 'female', '教师'))
+        row = connection.execute(
+            insert + " RETURNING real_name, created_at, updated_at", (owner, 70, 'male', '教师'),
+        ).fetchone()
+        assert row[0] is None and row[1] is not None and row[1] == row[2]
+        rename = "UPDATE user_basic_info SET real_name = %s WHERE user_id = %s RETURNING real_name"
+        assert connection.execute(rename, ("张建国", owner)).fetchone() == ("张建国",)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            connection.execute(rename, ("  ", owner))
+        assert connection.execute(rename, (None, owner)).fetchone() == (None,)
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            connection.execute(insert, (owner, 60, 'female', '工人'))
+        connection.execute("DELETE FROM users WHERE id = %s", (owner,))
+        assert connection.execute("SELECT * FROM user_basic_info").fetchall() == []
 
 
 def test_session_upgrade_grants_one_window_to_existing_members(database_url, schema_directory):

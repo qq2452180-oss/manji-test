@@ -8,8 +8,9 @@ import '../styles/prototype-nav.css';
 import '../styles/home-test.css';
 
 const storageKey = 'manji.home-test.selection.v1';
+const birthDecades = Object.keys(catalogs).map(Number);
 const navigation = [
-  { key: 'map', label: '人生轨迹' },
+  { key: 'map', label: '访谈' },
   { key: 'book', label: '传记' },
   { key: 'xiaonuan', label: '小暖' },
   { key: 'family', label: '家人' },
@@ -18,7 +19,7 @@ const navigation = [
 function readSelection() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey));
-    if (saved && [50, 60, 70].includes(saved.birthDecade)
+    if (saved && birthDecades.includes(saved.birthDecade)
       && (saved.occupation === null || typeof saved.occupation === 'string')
       && (saved.gender == null || ['male', 'female'].includes(saved.gender))) return { ...saved, gender: saved.gender ?? null };
   } catch (_) { /* The preview also works when browser storage is unavailable. */ }
@@ -38,7 +39,7 @@ function persist() {
   } catch (_) { /* Keep the current in-memory preview usable. */ }
 }
 async function confirmSelection(value) {
-  if (selection.value || ![50, 60, 70].includes(value.birthDecade)) return;
+  if (selection.value || !birthDecades.includes(value.birthDecade)) return;
   selection.value = { birthDecade: value.birthDecade, gender: value.gender || null, occupation: value.occupation || null };
   persist();
   await nextTick();
@@ -83,9 +84,9 @@ onMounted(() => { document.title = '慢记 · 主页测试'; });
     <button v-if="selection" type="button" @click="resetTest">重新测试</button>
   </aside>
   <main class="prototype-home connected-home" :class="{ 'is-choosing-profile': !selection }" data-testid="home-test-page">
-    <header class="prototype-home-header"><a class="prototype-brand" href="./home-test.html"><svg class="prototype-time-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3" /></svg>慢记</a><span v-if="!selection" class="prototype-home-section">人生轨迹</span></header>
-    <section class="prototype-home-intro"><h1 ref="heading" tabindex="-1">{{ selection ? '人生轨迹' : '主人公资料' }}</h1></section>
-    <DecadeSelection v-if="!selection" @confirm="confirmSelection" />
+    <header class="prototype-home-header"><a class="prototype-brand" href="./home-test.html"><svg class="prototype-time-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3" /></svg>慢记</a><span v-if="!selection" class="prototype-home-section">访谈</span></header>
+    <section class="prototype-home-intro"><h1 ref="heading" tabindex="-1">{{ selection ? '人生访谈' : '主人公资料' }}</h1></section>
+    <DecadeSelection v-if="!selection" :birth-decades="birthDecades" @confirm="confirmSelection" />
     <section v-else aria-label="我的年代话题">
       <div class="decade-current"><span>主人公：<strong>{{ selection.birthDecade }} 后<span v-if="genderLabel"> · {{ genderLabel }}</span><span v-if="selection.occupation"> · {{ selection.occupation }}</span></strong></span></div>
       <p v-if="selection.occupation" class="home-test-note">本页展示年代基础话题，职业补题不在测试页生成。</p>

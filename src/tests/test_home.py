@@ -17,6 +17,7 @@ from src.service.home import HomeError, HomeService
 from src.service.interview.repository import InterviewSessionRepository
 from src.service.story import StoryRepository
 from src.tests.test_guest_auth import bearer, guest_database  # noqa: F401
+from src.tools.sync_topics import sync_topics
 
 
 @pytest.fixture
@@ -25,7 +26,17 @@ def home_app(guest_database, monkeypatch, tmp_path):
     return create_app(database_url=guest_database, media_directory=tmp_path)
 
 
-def new_user(client):
+@pytest.fixture
+def seeded_catalog(home_app, guest_database, monkeypatch):
+    # 访谈测试把两个通用章节临时分配给 70 后，导入真实模板前恢复原样。
+    with psycopg.connect(guest_database) as connection:
+        connection.execute("UPDATE chapter SET birth_decade = NULL WHERE birth_decade = 70")
+    monkeypatch.setenv("DATABASE_URL", guest_database)
+    sync_topics()
+    return home_app
+
+
+def new_user(client, *, with_catalog=False):
     credentials = {"username": "member_" + uuid4().hex[:24], "password": "test-member-password"}
     registered = client.post("/api/auth/register", json=credentials)
     assert registered.status_code == 201, registered.text
@@ -33,6 +44,9 @@ def new_user(client):
     assert logged_in.status_code == 200, logged_in.text
     account = logged_in.json()
     assert account["user"]["id"] == registered.json()["id"]
+    if with_catalog:
+        # 访谈用例只需准备基础话题，直接建档避免启动职业补题任务。
+        client.app.state.catalog.member_catalog(account["user"]["id"], 70, "教师", "female")
     return account["user"]["id"], bearer(account["token"])
 
 
@@ -232,8 +246,7 @@ def test_restart_reads_story_and_continues_original_saved_interview(
 
     monkeypatch.setattr("src.langgraph.node.interview.call_qwen", reply)
     with TestClient(home_app) as client:
-        owner, headers = new_user(client)
-        assert client.put("/api/catalog/mine", headers=headers, json={"birth_decade": 70}).is_success
+        owner, headers = new_user(client, with_catalog=True)
         started = client.post("/api/interviews", headers=headers, json={"topic_id": 1})
         assert started.status_code == 201
         session_id = started.json()["session_id"]

@@ -91,7 +91,7 @@ class DatabaseDeploymentTests(unittest.TestCase):
                 return self.image_info(record)
         self.fail('Unexpected inspection: ' + name)
 
-    def test_current_database_does_not_back_up_or_run_migrations(self):
+    def test_legacy_image_with_current_database_only_checks_schema_plan(self):
         docker = self.patch('docker', return_value=json.dumps({'pending_versions': []}))
         backup = self.patch('backup_database')
         inspect = self.patch('inspect')
@@ -114,8 +114,9 @@ class DatabaseDeploymentTests(unittest.TestCase):
         self.assertEqual(docker.call_count, 1)
         self.assertFalse(self.marker.exists())
 
-    def test_backup_and_durable_recovery_marker_precede_migration(self):
+    def test_backup_and_durable_recovery_marker_precede_migration_then_topic_sync(self):
         events = []
+        self.plan['topic_sync'] = True
         self.patch('inspect', return_value=self.postgres)
 
         def backup(plan, postgres, destination):
@@ -128,14 +129,16 @@ class DatabaseDeploymentTests(unittest.TestCase):
         def docker(*arguments, **kwargs):
             if arguments[-1] == 'plan':
                 return json.dumps(self.plan)
-            self.assertEqual(arguments, ('exec', 'candidate', 'python', '-c', deploy.MIGRATE_COMMAND))
-            self.assertEqual(kwargs, {'timeout': deploy.MIGRATION_TIMEOUT})
             self.assertEqual(json.loads(self.marker.read_text()), {
                 'version': 1, 'source': self.source, 'target': self.target, 'backup': str(self.backup),
                 'configured_image': self.source['image'],
             })
-            events.append('migrate')
-            return '{}'
+            if arguments[-1] == '--plan':
+                events.append('verify topics')
+                return '{"needs_sync": false}'
+            self.assertEqual(kwargs, {'timeout': deploy.MIGRATION_TIMEOUT})
+            self.assertEqual(arguments, ('exec', 'candidate', 'python', '-m', 'src.tools.sync_topics', '--migrate'))
+            events.append('migrate and sync')
 
         original_write = deploy.atomic_write
 
@@ -148,8 +151,68 @@ class DatabaseDeploymentTests(unittest.TestCase):
         self.patch('docker', side_effect=docker)
 
         self.assertTrue(deploy.migrate_database('candidate', self.target, self.before))
-        self.assertEqual(events, ['backup', 'record', 'migrate'])
+        self.assertEqual(events, ['backup', 'record', 'migrate and sync', 'verify topics'])
         self.assertTrue(self.marker.exists())
+
+    def test_md_only_release_backs_up_before_sync_and_keeps_marker_until_switch(self):
+        self.patch('inspect', return_value=self.postgres)
+        backup = self.patch('backup_database', return_value=self.backup)
+        plan = {'pending_versions': [], 'topic_sync': True}
+        topic_command = ('exec', 'candidate', 'python', '-m', 'src.tools.sync_topics')
+        topic_plans = iter([True, False])
+
+        def docker(*args, **kwargs):
+            if args[-1] == 'plan':
+                return json.dumps(plan)
+            if args == (*topic_command, '--plan'):
+                return json.dumps({'needs_sync': next(topic_plans)})
+            self.assertEqual(args, topic_command)
+            backup.assert_called_once_with(plan, self.postgres, self.root / 'database-backups')
+            self.assertEqual(deploy.load_database_upgrade()['backup'], str(self.backup))
+
+        self.patch('docker', side_effect=docker)
+        self.assertTrue(deploy.migrate_database('candidate', self.target, self.before))
+        self.assertTrue(self.marker.exists())
+
+    def test_matching_topics_skip_writes_and_keep_application_rollback(self):
+        docker = self.patch('docker', side_effect=[
+            '{"pending_versions": [], "topic_sync": true}', '{"needs_sync": false}',
+        ])
+        backup = self.patch('backup_database')
+        self.assertFalse(deploy.migrate_database('candidate', self.target, self.before))
+        self.assertEqual(docker.call_args.args, ('exec', 'candidate', 'python', '-m', 'src.tools.sync_topics', '--plan'))
+        backup.assert_not_called()
+        self.assertFalse(self.marker.exists())
+
+    def test_invalid_topic_plan_aborts_before_database_changes(self):
+        self.patch('docker', side_effect=['{"pending_versions": [], "topic_sync": true}', '{"needs_sync": "false"}'])
+        backup = self.patch('backup_database')
+        with self.assertRaisesRegex(deploy.DeploymentError, 'Could not check Markdown topics'):
+            deploy.migrate_database('candidate', self.target, self.before)
+        backup.assert_not_called()
+        self.assertFalse(self.marker.exists())
+
+    def test_failed_sync_or_verification_stops_preflight_and_preserves_original_backup(self):
+        for result in ([deploy.DeploymentError('timed out')], ['', '{"needs_sync": true}']):
+            with self.subTest(result=result):
+                self.save_upgrade()
+                name = deploy.PROJECT + '-cd-check'
+                candidate = self.candidate()
+                self.patch('optional_container', side_effect=[None, candidate])
+                self.patch('inspect', side_effect=lambda ref: candidate if ref == name else self.postgres)
+                self.patch('check_configuration')
+                self.patch('compose')
+                self.patch('backup_database', return_value=self.root / 'retry.dump')
+                docker = self.patch('docker', side_effect=[
+                    '{"pending_versions": [], "topic_sync": true}', '{"needs_sync": true}', *result, '',
+                ])
+                healthy = self.patch('wait_healthy')
+                with self.assertRaisesRegex(deploy.DeploymentError, 'Markdown topic'):
+                    deploy.preflight(self.target, self.before, migrate=True)
+                healthy.assert_not_called()
+                self.assertEqual(docker.call_args.args, ('rm', '-f', name))
+                self.assertEqual(deploy.load_database_upgrade()['backup'], str(self.backup))
+                self.assertEqual(self.config_path.read_bytes(), self.before['contents'])
 
     def test_migration_failure_retains_backup_reference_and_recovery_marker(self):
         self.patch('docker', side_effect=[json.dumps(self.plan), deploy.DeploymentError('migration timed out')])
@@ -315,6 +378,22 @@ class DatabaseDeploymentTests(unittest.TestCase):
         docker.assert_not_called()
         compose.assert_not_called()
 
+    def test_rollback_preflight_never_imports_the_previous_images_topics(self):
+        name = deploy.PROJECT + '-cd-check'
+        candidate = self.candidate(self.source)
+        self.patch('optional_container', side_effect=[None, candidate])
+        self.patch('inspect', return_value=candidate)
+        self.patch('check_configuration')
+        self.patch('compose')
+        self.patch('wait_healthy')
+        docker = self.patch('docker')
+
+        self.assertFalse(deploy.preflight(self.source, self.before))
+        self.assertEqual([call.args for call in docker.call_args_list], [
+            ('exec', name, 'python', '-m', 'src.common.migrate', 'check'),
+            ('rm', '-f', name),
+        ])
+
     def test_retry_after_switch_can_deploy_same_image_while_unhealthy(self):
         upgrade = self.save_upgrade()
         before = {**self.before, 'record': self.target}
@@ -407,7 +486,7 @@ class DatabaseDeploymentTests(unittest.TestCase):
         deploy.status()
 
         self.emit.assert_called_once_with(
-            'status', running=None, healthy=False, database_migrations=True,
+            'status', running=None, healthy=False, database_migrations=True, topic_sync=True,
             database_upgrade_pending=upgrade, configured_image=self.source['image'],
             recorded=state, drift=True,
         )

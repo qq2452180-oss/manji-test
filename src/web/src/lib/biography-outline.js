@@ -1,22 +1,45 @@
 const chapterHeading = /^([一二三四五六七八九十百千万零〇]+、[^\S\r\n]*)\S.*$/u;
 const sectionHeading = /^（[一二三四五六七八九十百千万零〇]+）[^\S\r\n]*\S.*$/u;
 
+export function splitBiographyPhotos(source) {
+  const result = [];
+  let start = 0;
+  for (const match of source.matchAll(/^[^\S\r\n]*\[\[photo:([1-9]\d*)\]\][^\S\r\n]*$/gm)) {
+    result.push({ text: source.slice(start, match.index), start }, { mediaId: match[1] });
+    start = match.index + match[0].length;
+  }
+  result.push({ text: source.slice(start), start });
+  return result;
+}
+
+function* manuscriptBlocks(source) {
+  const leading = source.length - source.trimStart().length;
+  for (const part of splitBiographyPhotos(source.trim())) {
+    if (part.mediaId) {
+      yield part;
+      continue;
+    }
+    const blocks = part.text.split(/(\r?\n\s*\r?\n)/);
+    let offset = leading + part.start;
+    for (let index = 0; index < blocks.length; index += 2) {
+      const raw = blocks[index];
+      const text = raw.trim();
+      if (text) yield { text, start: offset + raw.length - raw.trimStart().length };
+      offset += raw.length + (blocks[index + 1]?.length || 0);
+    }
+  }
+}
+
 export function parseBiography(body) {
   const passages = [];
   const chapters = [];
-  const source = body || '';
-  const blocks = source.trim().split(/(\r?\n\s*\r?\n)/);
-  let offset = source.length - source.trimStart().length;
 
-  for (let index = 0; index < blocks.length; index += 2) {
-    const text = blocks[index];
-    const start = offset + text.length - text.trimStart().length;
-    offset += text.length + (blocks[index + 1]?.length || 0);
-    const heading = text.trim();
-    if (!heading) continue;
-
+  for (const { text: heading, start, mediaId } of manuscriptBlocks(body || '')) {
     const chapter = chapters.at(-1);
-    if (chapterHeading.test(heading)) {
+    if (mediaId) {
+      if (!passages.length) passages.push({ heading: null, paragraphs: [] });
+      passages.at(-1).paragraphs.push({ mediaId });
+    } else if (chapterHeading.test(heading)) {
       const id = `biography-chapter-${chapters.length + 1}`;
       chapters.push({ id, text: heading, start, sections: [] });
       passages.push({ heading: { type: 'chapter', id, text: heading }, paragraphs: [] });
@@ -26,7 +49,7 @@ export function parseBiography(body) {
       passages.push({ heading: { type: 'section', id, text: heading }, paragraphs: [] });
     } else {
       if (!passages.length) passages.push({ heading: null, paragraphs: [] });
-      passages.at(-1).paragraphs.push(text);
+      passages.at(-1).paragraphs.push(heading);
     }
   }
   return { passages, chapters };

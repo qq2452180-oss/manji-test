@@ -3,12 +3,13 @@
 import asyncio
 import base64
 import json
+import os
 
 from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
-from ...common.volcengine_seed import SeedError
+from ...common.volcengine_seed import SeedDisconnected, SeedError
 from ..interview import InterviewError
 from .turns import Turns
 
@@ -21,7 +22,7 @@ class SeedVoiceService:
         self.provider = provider
         self.interview = interview
 
-    async def run(self, ws, user_id, interview_id, start):
+    async def run(self, ws, user_id, interview_id, start, *, frame_idle_seconds=None):
         with CancelScope(shield=True):
             context = await run_in_threadpool(self.interview.seed_voice_context, user_id, interview_id, start)
         claimed = True
@@ -35,18 +36,38 @@ class SeedVoiceService:
                     await run_in_threadpool(self.interview.release_seed_voice, user_id, interview_id)
 
         try:
-            async with self.provider.session(context["instructions"], context["history"]) as seed:
-                async def save(turn, **kwargs):
+            info = await run_in_threadpool(ws.app.state.basic_info.get, user_id)
+            voice_key = (
+                "VOLC_REALTIME_VOICE_MALE"
+                if info["gender"] == "female"
+                else "VOLC_REALTIME_VOICE_FEMALE"
+            )
+            voice = os.environ[voice_key].strip()
+
+            photo = context.get("photo")
+            async with self.provider.session(
+                context["instructions"], context["history"],
+                voice=voice, with_image=photo is not None,
+            ) as seed:
+                async def save(turn, *, reply=None, interrupted=False):
+                    if turn.photo_message_id:
+                        return await run_in_threadpool(
+                            self.interview.finish_voice_photo, user_id, interview_id,
+                            turn.photo_message_id, reply,
+                        )
                     return await run_in_threadpool(
                         self.interview.save_seed_turn, user_id, interview_id,
-                        turn.key, turn.transcript, **kwargs,
+                        turn.key, turn.transcript, reply=reply, interrupted=interrupted,
                     )
 
-                call = _Call(ws, seed, save, context["opening_id"])
-                await call.run(context["opening"])
+                call = _Call(ws, seed, save, context["opening_id"], frame_idle_seconds=frame_idle_seconds)
+                await call.run(context["opening"], photo)
                 # stopped 之后页面可能马上续聊或整理，不要让它等待上游 TCP 关闭。
                 await release()
-                await call.send({"type": "stopped"})
+                stopped = {"type": "stopped"}
+                if call.frame_idle:
+                    stopped["reason"] = "frame_idle"
+                await call.send(stopped)
                 if call.attached:
                     await ws.close()
         except SeedError as exc:
@@ -56,19 +77,18 @@ class SeedVoiceService:
 
 
 class _Call:
-    def __init__(self, ws, seed, save, opening_id):
+    def __init__(self, ws, seed, save, opening_id, *, frame_idle_seconds=None):
         self.ws, self.seed, self.save = ws, seed, save
         self.turns = Turns(seed.dialog_id, opening_id)
         self.audio_turn = None
         self.attached = True
         self.stopping = False
         self.audio_frames = 0
-        self.confirmed_frames = 0
-        self.close_requested = False
-        self.commit_ack = asyncio.Event()
+        self.frame_idle_seconds = frame_idle_seconds
+        self.frame_idle = False
         self.tail_final = asyncio.Event()
-        self.recognized = asyncio.Event()
-        self.recognized.set()
+        self.tail_final.set()
+        self.processing_event = asyncio.Lock()
 
     async def send(self, event):
         if not self.attached:
@@ -82,8 +102,18 @@ class _Call:
             # A closed tab may still have a confirmed transcript in flight.
             self.attached = False
 
-    async def run(self, opening):
-        await self.send({"type": "ready"})
+    async def run(self, opening, photo):
+        self.starting_photo = photo is not None
+        if photo:
+            await self.seed.send_image(photo["jpeg"])
+            self.turns.begin_photo(photo["message_id"])
+        else:
+            # 页面在 ready 里知道接下来要播已保存的开场，先不上行麦克风，
+            # 否则外放的首问回声会被上游判停当成用户插话。
+            ready = {"type": "ready"}
+            if opening:
+                ready["opening"] = True
+            await self.send(ready)
         if opening:
             if self.turns.opening is not None:
                 self.turns.opening.text = opening
@@ -97,63 +127,38 @@ class _Call:
                 done, _ = await asyncio.wait((browser, upstream), return_when=asyncio.FIRST_COMPLETED)
                 if browser in done:
                     await browser
-                    self.stopping = True
                 if upstream not in done:
                     await self.drain(upstream)
-                await upstream
+                else:
+                    await upstream
             finally:
                 for task in (browser, upstream):
                     task.cancel()
                 with CancelScope(shield=True):
                     await asyncio.gather(browser, upstream, return_exceptions=True)
-            if (not self.recognized.is_set()
-                    or not self.close_requested and self.audio_frames > self.confirmed_frames):
-                raise InterviewError("最后一段讲述尚未识别完成，请刷新后核对", 502)
             await self.flush(stopped=True)
         except (SeedError, InterviewError, asyncio.CancelledError) as exc:
-            # An unanswered turn may have held later, already final ASR in the queue.
-            last = self.turns.pending[-1] if self.turns.pending else None
+            retrying_save = (self.stopping and bool(self.turns.pending) and isinstance(exc, InterviewError)
+                             and exc.code == "INTERVIEW_SAVE_PENDING")
             with CancelScope(shield=True):
-                await self.flush(stopped=True, confirmed_only=True)
-            # 挂断超时但最后一轮已经从 final/草稿保存下来：按“已停止”返回，
-            # 让页面直接进入整理确认，不再要求用户点第二次挂断。
-            if (isinstance(exc, InterviewError) and exc.status_code == 503
-                    and last is not None and last not in self.turns.pending
-                    and last.transcript):
+                await self.flush(stopped=True, notify=False)
+            if retrying_save:
                 return
             raise
 
     async def drain(self, upstream):
-        silence = None
-
-        async def keep_silence():
-            # 服务端需要持续收到音频（即使静音）才会给出最终转写。
-            while True:
-                try:
-                    await self.seed.send_silence()
-                except SeedError:
-                    return
-                await asyncio.sleep(0.02)
-
         async def finish_input():
-            nonlocal silence
-            if self.audio_frames > self.confirmed_frames or not self.recognized.is_set():
-                self.commit_ack.clear()
-                self.tail_final.clear()
-                await self.seed.commit_audio()
-                silence = asyncio.create_task(keep_silence())
-                try:
-                    await self.commit_ack.wait()
-                    # The receipt may arrive before ASR even starts. An empty final is
-                    # valid for silence. A receipt on its own cannot confirm the tail.
-                    await self.tail_final.wait()
-                    await self.recognized.wait()
-                finally:
-                    silence.cancel()
-                    await asyncio.gather(silence, return_exceptions=True)
-                    silence = None
-            self.close_requested = True
-            await self.seed.finish()
+            try:
+                if not self.tail_final.is_set():
+                    await self.seed.commit_audio()
+                while not self.tail_final.is_set():
+                    # 挂断后继续送静音，让服务端判断最后一句已结束。
+                    await self.seed.send_silence()
+                    await asyncio.sleep(0.02)
+                await self.seed.finish()
+            except SeedDisconnected:
+                # Input may already be closed. Keep reading queued transcriptions.
+                return
 
         finish = asyncio.create_task(finish_input())
         try:
@@ -162,28 +167,50 @@ class _Call:
                 if finish in done:
                     await finish
                 await asyncio.shield(upstream)
-        except TimeoutError as exc:
-            raise InterviewError("尚未确认最后一段讲述已保存，请刷新后核对", 503) from exc
+        except TimeoutError:
+            # Let an in-flight database write finish before canceling the reader.
+            async with self.processing_event:
+                if upstream.done():
+                    await upstream
+                else:
+                    upstream.cancel()
         finally:
             finish.cancel()
-            tasks = [finish]
-            if silence is not None:
-                silence.cancel()
-                tasks.append(silence)
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(finish, return_exceptions=True)
 
     async def read_browser(self):
+        if self.starting_photo:
+            # 浏览器收到 ready 后才会上行麦克风，先用静音让 Seed 判定触发语结束。
+            await self.seed.send_photo_trigger()
+            try:
+                async with asyncio.timeout(8):
+                    while self.starting_photo:
+                        await self.seed.send_silence()
+                        await asyncio.sleep(0.02)
+            except TimeoutError:
+                raise InterviewError("照片回复超时，请继续讲述", 504) from None
         while True:
-            frame = await self.ws.receive()
+            if self.frame_idle_seconds is None:
+                frame = await self.ws.receive()
+            else:
+                try:
+                    async with asyncio.timeout(self.frame_idle_seconds):
+                        frame = await self.ws.receive()
+                except TimeoutError:
+                    # An idle native client may never send stop or disconnect. Follow
+                    # the normal stop path to commit pending ASR and release the claim.
+                    self.frame_idle = True
+                    break
             if frame["type"] == "websocket.disconnect":
                 self.attached = False
-                return
+                break
             pcm = frame.get("bytes")
             if pcm is not None:
                 if len(pcm) != 640:
                     raise InterviewError("麦克风音频帧长度无效", 422)
                 if pcm.strip(b"\0"):
                     self.audio_frames += 1
+                    self.tail_final.clear()
                 await self.seed.send_audio(pcm)
                 continue
             try:
@@ -191,8 +218,9 @@ class _Call:
             except (KeyError, ValueError):
                 raise InterviewError("语音控制消息格式无效", 422) from None
             if control == {"type": "stop"}:
-                return
+                break
             raise InterviewError("通话中只接受音频或停止请求", 422)
+        self.stopping = True
 
     async def caption(self, turn, role, text):
         if text and not self.stopping:
@@ -200,43 +228,60 @@ class _Call:
 
     async def read_seed(self):
         while True:
-            event = await self.seed.recv()
+            try:
+                event = await self.seed.recv()
+            except SeedDisconnected:
+                if self.stopping:
+                    return
+                raise
             kind = event["type"]
             if kind == "session.closed":
+                if not self.stopping:
+                    raise SeedError("语音服务连接已中断。")
                 return
-            if kind == "input_audio_buffer.committed":
-                self.commit_ack.set()
-            elif kind.startswith(ASR):
-                await self.asr_event(event, kind.removeprefix(ASR))
-            elif kind in {"response.created", "response.canceled",
-                          "response.output_text.delta", "response.output_text.done",
-                          "response.output_audio.started", "response.output_audio.delta",
-                          "response.output_audio.done"}:
-                await self.response_event(event)
+            async with self.processing_event:
+                if kind.startswith(ASR):
+                    await self.asr_event(event, kind.removeprefix(ASR))
+                elif kind in {"response.created", "response.canceled",
+                              "response.output_text.delta", "response.output_text.done",
+                              "response.output_audio.started", "response.output_audio.delta",
+                              "response.output_audio.done"}:
+                    await self.response_event(event)
 
     async def asr_event(self, event, kind):
         if kind not in {"started", "delta", "completed", "failed"}:
             return
         turn = self.turns.input(event)
+        if turn.photo_message_id:
+            # 按轮次过滤触发语，用户自己说出同一句话仍然正常记录。
+            if kind in {"completed", "failed"}:
+                turn.transcript = ""
+            return
         if turn.first_frame is None:
             turn.first_frame = self.audio_frames
         if turn.transcript is not None:
             return
-        if kind == "failed":
+        if kind == "failed" and not self.stopping:
             raise InterviewError("语音识别失败，请重新讲述", 502)
-        self.recognized.clear()
+        self.tail_final.clear()
         if kind == "delta":
-            turn.draft = event.get("delta", "")
-            await self.caption(turn, "user", turn.draft)
+            draft = (event.get("delta") or "").strip()
+            if draft:
+                turn.draft = draft
+                await self.caption(turn, "user", draft)
         elif kind == "completed":
-            turn.transcript = (event.get("transcript") or event.get("text") or turn.draft).strip()
-            # 以“完成时已发送的音频帧数”为准；否则正常一轮结束后停止，会被误判为还有未确认语音。
-            self.confirmed_frames = max(self.confirmed_frames, self.audio_frames)
-            self.tail_final.set()
-            if not any(t.input_started and t.transcript is None for t in self.turns.pending):
-                self.recognized.set()
+            turn.transcript = ((event.get("transcript") or "").strip()
+                               or (event.get("text") or "").strip() or turn.draft)
+            # An older turn's final can arrive after audio for a new utterance.
+            # The provider gives no end-frame offset. Do not acknowledge these
+            # later frames just because the older result was delivered late.
+            if turn.first_frame == self.audio_frames and not any(
+                t.input_started and t.transcript is None and not t.photo_message_id for t in self.turns.pending
+            ):
+                self.tail_final.set()
             await self.caption(turn, "user", turn.transcript)
-            await self.flush()
+            if not self.stopping:
+                await self.flush()
 
     async def response_event(self, event):
         kind = event["type"]
@@ -247,6 +292,13 @@ class _Call:
             turn = self.turns.response(event)
         if turn is None or turn.canceled:
             return
+        # Some replies identify their user turn before the first ASR event.
+        if not turn.greeting and turn.first_frame is None:
+            turn.first_frame = self.audio_frames
+        if self.starting_photo and turn.photo_message_id:
+            self.starting_photo = False
+            # 照片开场同样是页面接通后的第一段播报，先不上行麦克风。
+            await self.send({"type": "ready", "photo": True, "opening": True})
         if kind == "response.canceled":
             turn.canceled = True
             if turn is self.turns.output or turn is self.audio_turn:
@@ -289,23 +341,17 @@ class _Call:
                 self.audio_turn = None
             if turn is self.turns.output and not self.stopping:
                 await self.send({"type": "listening"})
-        await self.flush()
+        if not self.stopping:
+            await self.flush()
 
-    async def flush(self, *, stopped=False, confirmed_only=False):
+    async def flush(self, *, stopped=False, notify=True):
         while self.turns.pending:
             turn = self.turns.pending[0]
-            if turn.transcript is None and confirmed_only and turn.draft.strip():
-                # 挂断时 final 可能还没到；先用已收到的 ASR 草稿保住这一轮，
-                # 避免用户点第二次或整段讲述丢失。
-                turn.transcript = turn.draft.strip()
-            if turn.transcript is None:
-                if confirmed_only:
-                    self.turns.pending.popleft()
-                    continue
-                if stopped:
-                    raise InterviewError("未收到最后一段讲述的最终转写", 502)
+            if stopped and turn.transcript is None:
+                turn.transcript = turn.draft
+            if turn.transcript is None and not turn.photo_message_id:
                 return
-            if turn.transcript:
+            if turn.transcript or turn.photo_message_id:
                 if turn.answer and not turn.canceled and (turn.ended or stopped):
                     await self.save(turn, reply=turn.answer)
                 elif turn.canceled or stopped:
@@ -315,6 +361,6 @@ class _Call:
                         await self.save(turn)
                         turn.input_saved = True
                     return
-                if not confirmed_only:
+                if notify:
                     await self.send({"type": "turn.saved", "turn_id": turn.key})
             self.turns.pending.popleft()

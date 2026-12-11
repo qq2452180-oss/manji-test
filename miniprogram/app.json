@@ -1,0 +1,34 @@
+{
+  "pages": [
+    "pages/home/index",
+    "pages/login/index",
+    "pages/interview/index",
+    "pages/story/index",
+    "pages/library/index",
+    "pages/history/index",
+    "pages/profile/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "慢记",
+    "navigationBarTextStyle": "black",
+    "navigationBarBackgroundColor": "#faf6ee",
+    "backgroundColor": "#faf6ee"
+  },
+  "tabBar": {
+    "color": "#67594c",
+    "selectedColor": "#a33d12",
+    "backgroundColor": "#fffaf2",
+    "list": [
+      { "pagePath": "pages/home/index", "text": "访谈" },
+      { "pagePath": "pages/library/index", "text": "传记" },
+      { "pagePath": "pages/profile/index", "text": "我的" }
+    ]
+  },
+  "networkTimeout": {
+    "request": 65000,
+    "connectSocket": 30000,
+    "uploadFile": 65000,
+    "downloadFile": 65000
+  },
+  "sitemapLocation": "sitemap.json"
+}

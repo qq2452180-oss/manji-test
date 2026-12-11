@@ -16,6 +16,7 @@ const pages = {
   'interview.html': () => import('./pages/ConnectedInterviewPage.vue'),
   'story.html': () => import('./pages/ConnectedStoryPage.vue'),
   'biography.html': () => import('./pages/ConnectedLibraryPage.vue'),
+  'biography-ai.html': () => import('./pages/ConnectedBiographyAiPage.vue'),
   'chapter.html': () => import('./pages/ConnectedLibraryPage.vue'),
   'history.html': () => import('./pages/ConnectedHistoryPage.vue'),
   'profile.html': () => import('./pages/ConnectedUtilityPage.vue'),
@@ -34,7 +35,7 @@ else {
   const component = defineAsyncComponent({
     loader: pages[page],
     errorComponent: { render: () => h('main', { class: 'paper-page app-shell' }, [
-      h('p', '页面暂时无法加载，请刷新后重试。'), h('a', { href: './index.html' }, '返回人生轨迹'),
+      h('p', '页面暂时无法加载，请刷新后重试。'), h('a', { href: './index.html' }, '返回访谈首页'),
     ]) },
   });
   const app = createApp(page === 'login.html' ? component : {

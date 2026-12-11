@@ -258,6 +258,8 @@ def test_restores_status_without_starting_a_job(background, snapshot, expected):
     ({"status": "reply_pending"}, "INTERVIEW_REPLY_PENDING"),
     ({"selected_topic": None, "interview_scope": None}, "INTERVIEW_TOPIC_REQUIRED"),
     ({"messages": [{"role": "assistant", "content": "您好"}]}, "INTERVIEW_NARRATION_REQUIRED"),
+    ({"status": "voice_photo_saved", "messages": [{"role": "user", "content": "", "image_ids": [17]}]},
+     "INTERVIEW_NARRATION_REQUIRED"),
 ])
 def test_rejects_unready_material_before_acceptance(background, changes, code):
     service, interview = background

@@ -1,0 +1,18 @@
+{
+  "description": "慢记微信原生小程序",
+  "projectname": "manji",
+  "compileType": "miniprogram",
+  "appid": "touristappid",
+  "miniprogramRoot": "./",
+  "setting": {
+    "es6": true,
+    "minified": true,
+    "urlCheck": true
+  },
+  "packOptions": {
+    "ignore": [
+      { "type": "file", "value": "README.md" },
+      { "type": "folder", "value": "tests" }
+    ]
+  }
+}

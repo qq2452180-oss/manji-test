@@ -78,7 +78,7 @@ onBeforeUnmount(() => window.removeEventListener('pageshow', refresh));
             <span class="prototype-history-arrow" aria-hidden="true">→</span>
           </a>
         </div>
-        <section v-else class="prototype-history-empty"><p>还没有讲述记录</p><a class="prototype-history-action" :href="prototypeHomeUrl()">去人生轨迹</a></section>
+        <section v-else class="prototype-history-empty"><p>还没有讲述记录</p><a class="prototype-history-action" :href="prototypeHomeUrl()">去选话题</a></section>
       </template>
       <section v-else-if="!session" class="prototype-history-empty is-invalid"><h1>暂时找不到这段讲述</h1><a class="prototype-history-action" :href="prototypeHistoryUrl()">返回讲述记录</a></section>
       <template v-else>

@@ -1,0 +1,48 @@
+<view class="screen read-page size-{{size}}">
+  <view class="heading">{{catalog && !catalog.birth_decade ? '主人公资料' : '人生访谈'}}</view>
+  <view wx:if="{{loading}}" class="note">正在读取访谈目录…</view>
+  <view wx:if="{{error}}" class="card"><view class="error">{{error}}</view><button class="secondary" bindtap="load">重新读取</button></view>
+  <view wx:for="{{jobs}}" wx:key="session_id" class="card">
+    <view class="subheading">{{item.selected_topic.title || '整理讲述'}}</view>
+    <view>{{item.status === 'running' ? '小暖正在整理这次讲述。' : (item.error || '讲述已经保存，可以继续整理。')}}</view>
+    <button wx:if="{{item.retryText}}" class="secondary" disabled="{{saving}}" data-index="{{index}}" bindtap="retryJob">{{item.retryText}}</button>
+  </view>
+  <button wx:if="{{completed}}" class="line-item" bindtap="openCompleted"><text>故事已整理好</text><text class="trail">阅读故事 ›</text></button>
+  <button wx:if="{{unfinished && !unfinished.needs_processing}}" class="line-item" bindtap="resumeInterview"><text>继续上次的讲述</text><text class="trail">进入 ›</text></button>
+  <block wx:if="{{catalog && !catalog.birth_decade}}">
+    <view class="card">
+      <view class="label">出生年代</view>
+      <view class="choices"><button wx:for="{{decades}}" wx:key="*this" class="choice {{decade === item ? 'selected' : ''}}" data-value="{{item}}" bindtap="selectDecade">{{item}} 后</button></view>
+      <view class="label">性别</view>
+      <view class="choices"><button wx:for="{{genderOptions}}" wx:key="value" class="choice {{gender === item.value ? 'selected' : ''}}" data-value="{{item.value}}" bindtap="selectGender">{{item.label}}</button></view>
+      <view class="label">主要职业</view>
+      <picker range="{{occupations}}" bindchange="selectOccupation"><view class="form-control">{{occupation || '选择主要职业'}}</view></picker>
+      <button class="primary" disabled="{{saving || !decade || !gender || !occupation}}" loading="{{saving}}" bindtap="saveCatalog">确认并进入访谈</button>
+    </view>
+  </block>
+  <block wx:elif="{{catalog}}">
+    <view wx:if="{{profile}}" class="note">{{profile}}</view>
+    <view class="card"><view class="subheading">和小暖聊聊</view>
+      <button class="primary" bindtap="openInterview">开始自由讲述</button>
+      <button class="secondary" bindtap="openPhoto">从一张照片讲起</button>
+    </view>
+    <view class="subheading">按章节讲述</view>
+    <view class="choices">
+      <button wx:for="{{chapters}}" wx:key="id" class="choice {{item.id === chapterId ? 'selected' : ''}}" data-index="{{index}}" bindtap="selectChapter">{{item.title}}<text wx:if="{{item.decade_title && item.decade_title !== item.title}}" class="decade">{{item.decade_title}}</text></button>
+    </view>
+    <block wx:if="{{topics.length}}">
+      <view wx:for="{{sections}}" wx:key="title" wx:for-item="section" class="card">
+        <view wx:if="{{section.title}}" class="subheading">{{section.title}}</view>
+        <button wx:for="{{section.items}}" wx:key="id" class="line-item" data-index="{{item.index}}" bindtap="openTopic">
+          <view>{{item.title}}<view wx:if="{{item.description}}" class="note">{{item.description}}</view></view><text class="trail">{{item.statusText}} ›</text>
+        </button>
+      </view>
+    </block>
+    <view wx:else class="note">这一章暂时没有话题。</view>
+    <view wx:if="{{catalog.occupation_status === 'generating'}}" class="note">正在补充职业话题，您可以先讲已有话题。</view>
+    <view wx:if="{{(catalog.occupation_status === 'idle' || catalog.occupation_status === 'failed') && catalog.occupation}}" class="card">
+      <view class="note">{{catalog.occupation_error || '还可以按您的职业补充话题。'}}</view>
+      <button class="secondary" disabled="{{saving}}" bindtap="saveCatalog">补充职业话题</button>
+    </view>
+  </block>
+</view>

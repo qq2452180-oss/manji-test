@@ -12,7 +12,7 @@ const session = computed(() => { state.value; refreshVersion.value; return resol
 const chapter = computed(() => prototypeChapters.find(item => item.id === session.value?.chapterId));
 const content = computed(() => chapter.value?.core_contents.find(item => item.id === session.value?.contentId));
 const homeUrl = computed(() => prototypeHomeUrl(chapter.value?.id));
-const back = computed(() => session.value ? prototypeBackLink(search.value, { chapter: chapter.value, content: content.value, session: session.value }) : { href: homeUrl.value, label: '返回人生轨迹' });
+const back = computed(() => session.value ? prototypeBackLink(search.value, { chapter: chapter.value, content: content.value, session: session.value }) : { href: homeUrl.value, label: '返回访谈首页' });
 const title = computed(() => session.value?.freeTalk && session.value.status !== 'complete' ? '随便聊聊' : content.value?.title || '随便聊聊');
 const from = () => new URLSearchParams(search.value).get('from') || undefined;
 const storyUrl = computed(() => {
@@ -68,7 +68,7 @@ onBeforeUnmount(() => {
       <span>整理讲述</span>
     </header>
     <section v-if="!session" class="prototype-organizing-content">
-      <h1>暂时找不到这段讲述</h1><a class="prototype-organizing-action" :href="homeUrl">返回人生轨迹</a>
+      <h1>暂时找不到这段讲述</h1><a class="prototype-organizing-action" :href="homeUrl">返回访谈首页</a>
     </section>
     <section v-else class="prototype-organizing-content" aria-live="polite">
       <p v-if="chapter" class="prototype-organizing-chapter" data-testid="selected-chapter">{{ chapter.title }}</p>

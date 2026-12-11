@@ -24,7 +24,10 @@ def _home_opening(messages, request_id):
         if previous.id != latest.id:
             raise InterviewError("访谈已更新，请重新打开讲述", 409)
         return previous
-    if isinstance(latest, HumanMessage):
+    if "voice_photo_pending" in latest.additional_kwargs:
+        # 看图时被打断，不能据此假定用户已经讲过一段经历。
+        text = RESUME_CUE
+    elif isinstance(latest, HumanMessage):
         # 上次打断了回复，保留用户讲述，不重问已经回答的老问题。
         text = "我们接着聊。您刚才说到的那段经历，后来怎么样了？"
     elif latest.additional_kwargs.get("kind") == "resume_opening":
@@ -55,7 +58,13 @@ def voice_context(manager, session_id, start):
     kind = start.get("resume_kind")
     message_id = start.get("resume_message_id")
     request_id = start.get("resume_request_id")
-    if kind == "home_return" and message_id is None:
+    photo = None
+    if latest.additional_kwargs.get("voice_photo_pending"):
+        # 同一轮只处理最新照片，不让恢复开场抢在图片前写入助手消息。
+        media_id = latest.additional_kwargs["media_ids"][0]
+        photo = {"message_id": latest.id, "jpeg": manager.load_voice_frame(session_id, media_id)}
+        opening = None
+    elif kind == "home_return" and message_id is None:
         opening = _home_opening(messages, request_id)
         if opening.id != latest.id:
             manager.graph.update_state(config, {
@@ -95,8 +104,10 @@ def voice_context(manager, session_id, start):
     instructions.append(
         "## 语音输出硬约束（优先于以上所有风格要求）\n"
         "- 这是实时语音对话，不是文字聊天。每次回复最多 2 句话。\n"
-        "- 不要复述用户刚说的话，不要总结，不要解释你在做什么。\n"
-        "- 一次只问一个问题，问完就停。\n"
+        "- 称呼讲述者时始终用“您”，也可以自然省略称呼。\n"
+        "- 不复述前文，不总结，不解释你在做什么。\n"
+        "- 一次只问一个问题，优先用开放式问法，问完就停。\n"
+        "- 看图时，把一处看得清的细节带进一句简短的开放式提问里，不先描述画面或让对方确认猜测。\n"
         "- 用口语短句，不用书面语、不用列表、不用 Markdown。\n"
         "- 用户只说了几个字时，只接一句，不要展开。"
     )
@@ -105,12 +116,42 @@ def voice_context(manager, session_id, start):
         if message is opening_message:
             continue
         text = message.content
-        if isinstance(message, HumanMessage) and message.additional_kwargs.get("media_ids"):
+        if (isinstance(message, HumanMessage) and message.additional_kwargs.get("media_ids")
+                and "voice_photo_pending" not in message.additional_kwargs):
             text = f"（已上传照片）{text}"
         if text:
             history.append({"role": "user" if isinstance(message, HumanMessage) else "assistant", "text": text})
-    return {"instructions": "\n\n".join(instructions), "history": history,
+    return {"instructions": "\n\n".join(instructions), "history": history, **({"photo": photo} if photo else {}),
             "opening": opening.content if opening else None, "opening_id": opening.id if opening else None}
+
+
+def finish_photo(manager, session_id, message_id, reply):
+    """同一照片只结算一次。合成提示音的 ASR 永远不作为用户讲述保存。"""
+    if manager.sessions[session_id]["save_pending"]:
+        manager.save(session_id)
+    config = graph_config(session_id)
+    snapshot = manager.graph.get_state(config)
+    messages = snapshot.values["messages"]
+    photo = next((m for m in reversed(messages) if m.id == message_id), None)
+    if not isinstance(photo, HumanMessage) or "voice_photo_pending" not in photo.additional_kwargs:
+        raise InterviewError("语音照片与当前会话不匹配", 409)
+    if not photo.additional_kwargs["voice_photo_pending"]:
+        return
+    if snapshot.next != ("interview",) or messages[-1].id != message_id:
+        raise InterviewError("语音照片与当前讲述不匹配", 409)
+    reply = (reply or "").strip()
+    photo = photo.model_copy(update={"additional_kwargs": {
+        **photo.additional_kwargs, "voice_photo_pending": False,
+        "seed_turn_status": "answered" if reply else "interrupted",
+    }})
+    update = {"messages": [photo]}
+    if reply:
+        update["assistant_text"] = reply
+        update["messages"].append(AIMessage(
+            content=reply, id=next_message_id(messages), additional_kwargs={"source_message_id": message_id},
+        ))
+    manager.graph.update_state(config, update, as_node="interview")
+    manager.save(session_id)
 
 
 def save_turn(manager, session_id, key, transcript, *, reply=None, interrupted=False):

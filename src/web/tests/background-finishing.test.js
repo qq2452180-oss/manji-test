@@ -6,7 +6,7 @@ import * as api from '../src/lib/workflow-api.js';
 import { navigate } from '../src/lib/navigation.js';
 
 vi.mock('../src/lib/workflow-api.js', async importOriginal => ({
-  ...(await importOriginal()), getCatalog: vi.fn(), getHome: vi.fn(), ensureIdentity: vi.fn(),
+  ...(await importOriginal()), getCatalog: vi.fn(), getBasicInfo: vi.fn(), getHome: vi.fn(), ensureIdentity: vi.fn(),
   getBackgroundFinish: vi.fn(), startBackgroundFinish: vi.fn(),
 }));
 vi.mock('../src/lib/navigation.js', () => ({ navigate: vi.fn() }));
@@ -32,6 +32,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   setAuthToken('owner-one');
   api.getCatalog.mockResolvedValue(catalog);
+  api.getBasicInfo.mockResolvedValue({ birth_decade: 60 });
   api.getHome.mockResolvedValue({ topic_progress: [] });
   api.ensureIdentity.mockResolvedValue({ user_id: '1', is_guest: false });
   api.getBackgroundFinish.mockResolvedValue(running);
@@ -42,7 +43,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 describe('background stories on the life map', () => {
   it('reads an accepted job on the map and opens the completed story from its original topic', async () => {
     const wrapper = home(); await flushPromises();
-    expect(wrapper.get('h1').text()).toBe('人生轨迹');
+    expect(wrapper.get('h1').text()).toBe('人生访谈');
     expect(wrapper.get('[data-testid="background-finish-notice"]').text()).toContain('可以从原话题查看');
     expect(api.getBackgroundFinish).toHaveBeenCalledExactlyOnceWith('12');
     expect(api.startBackgroundFinish).not.toHaveBeenCalled();

@@ -159,15 +159,16 @@ def test_legacy_guest_only_stores_hashes_and_can_still_read_identity(auth):
 
 
 def test_business_routes_reject_legacy_guests_before_services_run(auth):
+    from src.api.biography.router import router as biography_router
     from src.api.home.router import router as home_router
     from src.api.interview.router import router as interview_router
     from src.api.rtc.router import router as rtc_router
 
     client, repository = auth
-    for api in (home_router, interview_router, rtc_router):
+    for api in (home_router, biography_router, interview_router, rtc_router):
         client.app.include_router(api)
-    services = [Mock() for _ in range(4)]
-    for name, service in zip(("home", "interview", "media", "rtc"), services):
+    services = [Mock() for _ in range(5)]
+    for name, service in zip(("home", "covers", "interview", "media", "rtc"), services):
         setattr(client.app.state, name, service)
     guest = legacy_guest(client)
     headers = bearer(guest["token"])
@@ -176,6 +177,8 @@ def test_business_routes_reject_legacy_guests_before_services_run(auth):
         ("GET", "/api/stories/1", {}),
         ("PATCH", "/api/stories/1", {"json": {"title": "标题", "body": "正文", "photo_layout": []}}),
         ("GET", "/api/biography", {}),
+        ("PUT", "/api/biography/cover", {"data": {"title": "传记", "color": "pine"}}),
+        ("GET", "/api/biography/cover/photo", {}),
         ("GET", "/api/chapters/1", {}),
         ("POST", "/api/interviews", {"json": {"topic_id": 1}}),
         ("GET", "/api/interviews/1", {}),
@@ -460,7 +463,7 @@ def test_postgres_full_interview_keeps_messages_photos_and_story_after_guest_upg
         old_headers = bearer(guest["token"])
         # 准备停用入口前的历史访谈；当前 HTTP 接口不再允许游客创建这些内容。
         interview = client.app.state.interview
-        client.app.state.catalog.member_catalog(user_id, 70)
+        client.app.state.catalog.member_catalog(user_id, 70, "教师", "female")
         started = interview.start(user_id, topic_id=1)
         session_id = started["session_id"]
         path = "/api/interviews/" + session_id

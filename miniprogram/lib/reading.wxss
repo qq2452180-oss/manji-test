@@ -1,0 +1,19 @@
+.read-page { font-size: 32rpx; line-height: 1.65; }
+.read-page.size-1 { font-size: 37rpx; }
+.read-page.size-2 { font-size: 42rpx; }
+.read-page .heading { font-size: 1.55em; line-height: 1.28; font-weight: 650; margin: 12rpx 0 26rpx; color: #352d26; }
+.read-page .subheading { font-size: 1.1em; font-weight: 650; margin: 20rpx 0 10rpx; }
+.read-page .copy { font-size: 1em; line-height: 1.86; color: #3e352e; overflow-wrap: anywhere; white-space: pre-wrap; margin: 18rpx 0; }
+.read-page .note { font-size: .86em; color: #76675b; }
+.read-page .line-item { background: transparent; color: #382f28; padding: 23rpx 0; text-align: left; border-radius: 0; border-bottom: 1rpx solid #e7ded0; display: flex; align-items: center; justify-content: space-between; gap: 15rpx; font-size: 1em; line-height: 1.5; font-weight: normal; }
+.read-page .line-item::after, .read-page .choice::after { border: none; }
+.read-page .line-item .trail { color: #8a5842; flex-shrink: 0; font-size: .8em; }
+.read-page .choices { display: flex; flex-wrap: wrap; gap: 15rpx; margin: 14rpx 0 25rpx; }
+.read-page .choice { padding: 13rpx 22rpx; background: #faf5ed; color: #4e4035; border: 1rpx solid #dcd0be; border-radius: 14rpx; font-size: .93em; line-height: 1.5; margin: 0; font-weight: normal; }
+.read-page .choice.selected { border-color: #995234; background: #f4e4d7; color: #7e402c; font-weight: 600; }
+.read-page .label { display: block; margin: 22rpx 0 10rpx; color: #504236; font-size: .93em; font-weight: 600; }
+.read-page .form-control { border: 1rpx solid #d8caba; background: #fffdf8; padding: 16rpx 21rpx; border-radius: 13rpx; box-sizing: border-box; width: 100%; min-height: 85rpx; font-size: 1em; color: #3b3026; }
+.read-page .form-text { min-height: 280rpx; line-height: 1.65; }
+.read-page .primary, .read-page .secondary { margin: 18rpx 0 0; font-size: 1em; }
+.read-page .card { margin-bottom: 22rpx; }
+.read-page .error { font-size: .94em; }

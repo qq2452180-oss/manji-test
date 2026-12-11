@@ -1,0 +1,12 @@
+<view class="screen read-page size-{{size}}">
+  <view wx:if="{{loading}}" class="note">正在读取故事…</view>
+  <view wx:elif="{{error}}" class="card"><view class="error">{{error}}</view><button class="secondary" bindtap="load">重新读取</button></view>
+  <block wx:elif="{{story}}">
+    <view wx:if="{{story.selected_topic}}" class="note">{{story.selected_topic.title}}</view>
+    <view class="heading">{{story.title}}</view>
+    <view wx:for="{{paragraphs}}" wx:key="id" class="copy"><text selectable>{{item.text}}</text></view>
+    <button class="primary" bindtap="continueStory">{{processing ? '继续整理' : (story.selected_topic ? '继续补充' : '选择话题继续讲述')}}</button>
+    <view wx:if="{{sessions.length}}" class="subheading">原始问答</view>
+    <button wx:for="{{sessions}}" wx:key="session_id" class="line-item" data-id="{{item.session_id}}" bindtap="openHistory"><text>{{item.label}}</text><text class="trail">查看 ›</text></button>
+  </block>
+</view>

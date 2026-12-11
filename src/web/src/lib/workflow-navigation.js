@@ -43,8 +43,12 @@ export function storyUrl(storyId, { sessionId } = {}) {
   return pageUrl('story', { story_id: normalizeId(storyId), session_id: sessionId });
 }
 
-export function biographyUrl() {
-  return pageUrl('biography');
+export function biographyUrl(anchor) {
+  return pageUrl('biography') + (anchor ? '#' + encodeURIComponent(anchor) : '');
+}
+
+export function biographyAiUrl(chapter) {
+  return './biography-ai.html?' + new URLSearchParams({ chapter: chapter || 'intro' });
 }
 
 export function chapterUrl(chapterId) {

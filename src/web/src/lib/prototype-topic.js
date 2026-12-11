@@ -77,5 +77,5 @@ export function prototypeBackLink(search = '', context = {}) {
   }
   if (from === 'biography') return { href: prototypeBiographyUrl(), label: '返回我的传记' };
   if (from === 'history') return { href: prototypeHistoryUrl(params.get('session_id') || undefined), label: '返回讲述记录' };
-  return { href: prototypeHomeUrl(chapterId), label: '返回人生轨迹' };
+  return { href: prototypeHomeUrl(chapterId), label: '返回访谈首页' };
 }

@@ -26,7 +26,7 @@ const token = ref(''), accounts = ref([]), account = ref('0'), fileStatus = ref(
 let fileVersion = 0, attempt = 0, identityVersion = 0, alive = true, ownerToken = '';
 const disabled = computed(() => busy.value || identity.value === 'checking' || identity.value === 'error');
 const returning = computed(() => staticPreview ? './index.html' : guest.value ? './biography.html' : identity.value === 'member' ? next : firstVisitReturnUrl());
-const returnLabel = computed(() => staticPreview ? '返回人生轨迹' : guest.value ? '返回体验预览' : pageBackLabel(returning.value));
+const returnLabel = computed(() => staticPreview ? '返回访谈首页' : guest.value ? '返回体验预览' : pageBackLabel(returning.value));
 
 function stopCountdown() { if (timer !== null) clearInterval(timer); timer = null; }
 function syncCountdown() {

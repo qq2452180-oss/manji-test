@@ -96,7 +96,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="prototype-organizing" data-testid="connected-organizing-page">
     <header class="prototype-organizing-header">
-      <PageBack :href="backUrl">{{ returnStoryId ? '返回故事' : '返回人生轨迹' }}</PageBack>
+      <PageBack :href="backUrl">{{ returnStoryId ? '返回故事' : '返回访谈首页' }}</PageBack>
       <span>整理讲述</span>
     </header>
     <section v-if="visible" class="prototype-organizing-content" aria-live="polite">
@@ -121,7 +121,7 @@ onBeforeUnmount(() => {
         <a v-else-if="needsReply && !authChanged" class="prototype-organizing-action" :href="interviewUrl({ sessionId, storyId: returnStoryId || undefined })">返回讲述</a>
         <button v-else-if="phase === 'conflict' && !authChanged" class="prototype-organizing-action" type="button" :disabled="busy" data-testid="rebase-organization" @click="run(true, true)">按最新故事重新整理</button>
         <button v-else-if="sessionId && !authChanged" class="prototype-organizing-action" type="button" :disabled="busy" data-testid="retry-organization" @click="run(true)">继续整理</button>
-        <a v-else class="prototype-organizing-action" :href="homeUrl()">返回人生轨迹</a>
+        <a v-else class="prototype-organizing-action" :href="homeUrl()">返回访谈首页</a>
       </template>
     </section>
   </main>

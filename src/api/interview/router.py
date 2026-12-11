@@ -79,6 +79,7 @@ def resume_interview(
     return request.app.state.interview.resume(user_id, session_id)
 
 
+@router.post("/api/interviews/{session_id}/mode")
 @router.patch("/api/interviews/{session_id}/mode")
 def update_interview_mode(
     session_id: str, body: InterviewMode, request: Request,

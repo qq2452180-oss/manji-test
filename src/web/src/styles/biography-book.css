@@ -28,66 +28,10 @@
   padding: 8px 0;
 }
 .prototype-biography .book-cover-art {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  min-height: 300px;
-  padding: 24px 20px 20px 28px;
-  border: 1px solid rgba(86, 66, 45, .18);
-  border-radius: 3px 9px 9px 3px;
-  background: linear-gradient(135deg, #dcc7ad, #cdb192);
-  color: #4a3a2c;
-  box-shadow: 0 22px 40px rgba(70, 52, 36, .18), inset -8px 0 18px rgba(255, 255, 255, .12);
-  text-align: center;
-}
-.prototype-biography .book-cover-art::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 8px;
-  width: 4px;
-  border-left: 1px solid rgba(255, 255, 255, .45);
-  border-right: 1px solid rgba(65, 47, 30, .18);
-  background: rgba(78, 59, 39, .06);
-}
-.prototype-biography .book-cover-imprint {
-  font-size: 10px;
-  letter-spacing: .18em;
-  opacity: .72;
-}
-.prototype-biography .book-cover-art strong {
-  font-family: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
-  font-size: 27px;
-  font-weight: 600;
-  letter-spacing: .04em;
-}
-.prototype-biography .book-cover-rings {
-  position: relative;
-  width: 64px;
-  height: 64px;
-  margin: 8px 0;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  opacity: .55;
-}
-.prototype-biography .book-cover-rings::before,
-.prototype-biography .book-cover-rings::after {
-  content: "";
-  position: absolute;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-}
-.prototype-biography .book-cover-rings::before { inset: 10px; }
-.prototype-biography .book-cover-rings::after { inset: 20px; }
-.prototype-biography .book-cover-tag {
-  margin-top: auto;
-  font-size: 9px;
-  letter-spacing: .14em;
-  opacity: .72;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border-radius: 4px 9px 9px 4px;
 }
 .prototype-biography .book-cover-kicker {
   margin: 0 0 12px;
@@ -118,17 +62,28 @@
   gap: 14px;
   margin-top: 22px;
 }
-.prototype-biography .book-cover-stats {
-  color: var(--prototype-muted);
-  font-size: 11px;
-  letter-spacing: .04em;
+.prototype-biography .book-cover-actions svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
 }
 .prototype-biography .book-cover-actions .prototype-library-button {
-  background: var(--prototype-gold);
+  background: #d4aa55;
+  color: #392a16;
+}
+.prototype-biography .book-cover-actions .edit-cover {
+  background: transparent;
+  border: 1px solid #cfbea3;
+  padding-block: 11px;
   color: var(--prototype-ink);
 }
-.prototype-biography .book-cover-actions .prototype-library-button:hover {
-  background: #a67a26;
+.prototype-biography .book-cover-actions button:disabled { opacity: .5; }
+@media (hover: hover) {
+  .prototype-biography .book-cover-actions button:enabled:hover { background: #cc9f46; }
+  .prototype-biography .book-cover-actions .edit-cover:enabled:hover { background: #eee5d6; }
 }
 
 /* ---------- 正文 ---------- */
@@ -186,6 +141,9 @@
   margin: 0 0 20px;
 }
 .prototype-biography .biography-chapter-bar h2 { margin: 0; }
+.biography-chapter-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.biography-chapter-actions .biography-ai-button { color: #70472d; background: #f2e8d7; }
+.biography-chapter-actions button:disabled { opacity: .55; }
 
 /* 章节之间留白，给“翻页”的停顿。 */
 .prototype-biography .book-chapter-start {
@@ -223,19 +181,16 @@
 @media (max-width: 760px) {
   .prototype-biography .book-cover-hero {
     grid-template-columns: 1fr;
-    gap: 24px;
-    margin: 16px auto 30px;
+    gap: 28px;
+    margin: 12px auto 24px;
     text-align: center;
   }
-  .prototype-biography .book-cover-art {
-    width: 190px;
-    min-height: 250px;
-    margin: 0 auto;
-    padding: 18px 16px 14px 22px;
-  }
-  .prototype-biography .book-cover-art strong { font-size: 23px; }
-  .prototype-biography .book-cover-copy h2 { font-size: 26px; }
-  .prototype-biography .book-cover-actions { justify-content: center; }
+  .prototype-biography .book-cover-art { width: min(190px, 61vw); margin: auto; }
+  .prototype-biography .book-cover-copy h2,
+  .prototype-biography .book-cover-kicker,
+  .prototype-biography .book-cover-lead { display: none; }
+  .prototype-biography .book-cover-actions { justify-content: center; margin-top: 0; gap: 12px; }
+  .prototype-biography .book-cover-actions .prototype-library-button { padding-inline: clamp(9px, 4vw, 20px); }
   .prototype-biography .prototype-biography-draft { width: 100%; }
   .prototype-biography .prototype-biography-draft .prototype-draft-paragraph,
   .prototype-biography .prototype-biography-draft .prototype-draft-transition {
@@ -482,6 +437,7 @@
 
 @media (max-width: 760px) {
   .prototype-biography .book-cover-header { min-height: 58px; }
+  .prototype-biography .book-cover-header h1 { font-size: calc(27px * var(--manji-text-scale, 1)); }
   .prototype-biography .book-cover-contents { margin-bottom: 32px; }
   .prototype-biography .book-toc-row { grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; padding: 15px 2px; }
   .prototype-biography .book-toc-title { font-size: 16px; }
@@ -494,9 +450,4 @@
   .prototype-biography .book-bar-percent { min-width: 30px; }
   .prototype-biography .book-bar-reveal { top: 10px; right: 10px; width: 38px; height: 38px; }
   .prototype-biography .book-reading-page { width: 100%; }
-}
-.prototype-biography .book-cover-art {
-  width: 100%;
-  font-family: inherit;
-  cursor: pointer;
 }

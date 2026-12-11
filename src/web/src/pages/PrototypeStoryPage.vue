@@ -69,7 +69,7 @@ onMounted(() => {
 
       <section v-else class="prototype-story-empty is-unavailable">
         <h1>暂时找不到这段故事</h1>
-        <a class="prototype-story-action" :href="homeUrl">返回人生轨迹</a>
+        <a class="prototype-story-action" :href="homeUrl">返回访谈首页</a>
       </section>
     </div>
   </main>

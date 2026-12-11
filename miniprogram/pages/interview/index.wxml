@@ -1,0 +1,72 @@
+<view class="screen interview size-{{size}}">
+  <view class="title">{{title}}</view>
+  <view wx:if="{{!mode && !closed && !readOnly}}" class="subtitle">{{introduction}}</view>
+  <view wx:if="{{error}}" class="error" role="alert">{{error}}</view>
+  <view wx:if="{{loading}}" class="muted">正在读取讲述…</view>
+
+  <button wx:if="{{invalid}}" class="secondary" bindtap="goHome">返回访谈首页</button>
+  <block wx:elif="{{!loading}}">
+    <view wx:if="{{remoteActive}}" class="card">
+      <view>语音仍在连接或保存，稍后可重新读取。</view>
+      <button class="secondary action" bindtap="refresh" disabled="{{busy}}">重新读取记录</button>
+    </view>
+    <view wx:elif="{{checkRecord || retryLabel}}" class="card">
+      <view wx:if="{{retryLabel}}">这轮讲述还有一步未完成，可接着上次的记录重试。</view>
+      <view wx:else>请先核对最后一轮讲述的保存结果。</view>
+      <button wx:if="{{checkRecord}}" class="secondary action" bindtap="refresh" disabled="{{busy}}">重新读取记录</button>
+      <button wx:else class="secondary action" bindtap="retryReply" disabled="{{busy}}">{{retryLabel}}</button>
+    </view>
+    <view wx:elif="{{closed}}" class="card">
+      <view>{{storyId ? '讲述已整理成故事。' : '讲述已结束，可以查看整理进度。'}}</view>
+      <button wx:if="{{storyId}}" class="primary action" bindtap="viewStory">阅读故事</button>
+      <button wx:else class="primary action" bindtap="trackFinish">查看整理进度</button>
+    </view>
+    <view wx:elif="{{readOnly}}" class="card">这段旧讲述没有关联话题，您可以在这里阅读原问答。</view>
+    <view wx:elif="{{!mode}}" class="actions">
+      <button class="primary" bindtap="startVoice" disabled="{{busy}}" loading="{{busy && !sessionId}}">语音讲述</button>
+      <button class="secondary" bindtap="startText" disabled="{{busy}}">文字讲述</button>
+      <button wx:if="{{error}}" class="secondary" bindtap="refresh" disabled="{{busy}}">重新读取</button>
+    </view>
+
+    <view wx:if="{{mode === 'voice' && !closed && !readOnly && !remoteActive}}" class="card call">
+      <view class="voice-mark state-{{voiceState}}" aria-hidden="true">暖</view>
+      <view class="voice-label">{{voiceLabel || '语音已暂停'}}</view>
+      <view wx:if="{{caption}}" class="caption"><text>{{captionSpeaker}} · </text><text selectable>{{caption}}</text></view>
+      <view wx:elif="{{waitingForPhoto}}" class="muted action">照片已保存，继续语音后，小暖会和您聊聊这张照片。</view>
+      <view class="actions">
+        <button wx:if="{{voiceActive}}" class="primary" disabled="{{busy}}" bindtap="pauseVoice">暂停讲述</button>
+        <button wx:elif="{{!photo && !checkRecord && !retryLabel}}" class="primary" disabled="{{busy}}" bindtap="startVoice">继续语音</button>
+        <button wx:if="{{voiceState === 'error'}}" class="secondary" open-type="openSetting">查看麦克风权限</button>
+        <button wx:if="{{!voiceActive && !waitingForPhoto && !photo && !checkRecord && !retryLabel}}" class="secondary" bindtap="choosePhoto" disabled="{{busy}}">选一张照片</button>
+        <button wx:if="{{!voiceActive && !waitingForPhoto && !photo && !checkRecord && !retryLabel}}" class="secondary" bindtap="startText" disabled="{{busy}}">改用文字</button>
+        <button wx:if="{{!photo && !checkRecord && !retryLabel}}" class="secondary" bindtap="finish" disabled="{{busy}}">结束讲述</button>
+      </view>
+    </view>
+
+    <view wx:if="{{messages.length && !voiceActive}}" class="transcript">
+      <view wx:for="{{messages}}" wx:key="id" class="turn {{item.user ? 'mine' : ''}}">
+        <text class="speaker">{{item.user ? '我' : '小暖'}}</text>
+        <text class="words" wx:if="{{item.text}}" selectable>{{item.text}}</text>
+        <button wx:for="{{item.photos}}" wx:for-item="photoItem" wx:key="id" class="photo-link" data-id="{{photoItem.id}}" bindtap="previewPhoto" disabled="{{busy}}">查看照片</button>
+      </view>
+    </view>
+
+    <view wx:if="{{mode === 'text' && !closed && !readOnly && !remoteActive}}" class="card composer">
+      <label for="interview-draft">写下这段回忆</label>
+      <textarea id="interview-draft" class="field" value="{{draft}}" bindinput="editDraft" maxlength="-1" cursor-spacing="24" placeholder="想到哪里，就写到哪里…" disabled="{{busy || !!retryLabel || checkRecord}}" />
+      <view class="actions">
+        <button wx:if="{{!photo}}" class="secondary" bindtap="choosePhoto" disabled="{{busy || !!retryLabel || checkRecord}}">选一张照片</button>
+        <button wx:if="{{!photo && !draft}}" class="secondary" bindtap="startVoice" disabled="{{busy || !!retryLabel || checkRecord}}">改用语音</button>
+      </view>
+    </view>
+    <view wx:if="{{photo && !closed && !readOnly}}" class="card">
+      <image src="{{photo}}" class="chosen-photo" mode="aspectFit" />
+      <button class="secondary action" bindtap="removePhoto" disabled="{{busy || checkRecord || !!retryLabel}}">移除这张照片</button>
+    </view>
+    <view wx:if="{{sessionId && !closed && !readOnly && !remoteActive && !voiceActive && (mode === 'text' || photo)}}" class="actions">
+      <button class="primary" disabled="{{busy || checkRecord || !!retryLabel || (!draft && !photo)}}" bindtap="send">{{photo ? (draft ? '发送照片和文字' : '发送照片') : '发送这段文字'}}</button>
+      <button wx:if="{{mode === 'text'}}" class="secondary" disabled="{{busy || !canFinish || checkRecord || !!draft || !!photo}}" bindtap="finish">结束并整理</button>
+      <view wx:if="{{mode === 'text' && !hasText && messages.length && !photo}}" class="muted">写下一段回忆后，就可以整理成故事。</view>
+    </view>
+  </block>
+</view>

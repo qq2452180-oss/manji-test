@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 from unittest.mock import AsyncMock
 
@@ -25,6 +26,7 @@ def sent_frames(socket):
 
 
 def test_seed_from_env(monkeypatch):
+    monkeypatch.delenv("VOLC_REALTIME_VOICE_FEMALE", raising=False)
     monkeypatch.delenv("VOLC_REALTIME_VOICE", raising=False)
     monkeypatch.setenv("VOLC_API_KEY", " ")
     assert SeedRealtimeProvider.from_env() is None
@@ -35,20 +37,27 @@ def test_seed_from_env(monkeypatch):
     assert provider.voice == "zh_female_xiaohe_jupiter_bigtts"
     monkeypatch.setenv("VOLC_REALTIME_VOICE", "  ")
     assert SeedRealtimeProvider.from_env().voice == provider.voice
+    monkeypatch.setenv("VOLC_REALTIME_VOICE", "legacy-voice")
+    assert SeedRealtimeProvider.from_env().voice == "legacy-voice"
 
 
-def test_session_stream_and_close_with_pending_transcript(monkeypatch):
+@pytest.mark.parametrize(("call_voice", "expected_voice"), [
+    (None, "custom-voice"),
+    ("per-call-voice", "per-call-voice"),
+])
+def test_session_stream_and_close_with_pending_transcript(monkeypatch, call_voice, expected_voice):
     final = {"type": "conversation.item.input_audio_transcription.completed", "transcript": "还有一句。"}
     closed = {"type": "session.closed"}
     socket = fake_upstream(monkeypatch, CREATED, final, closed)
     monkeypatch.setenv("VOLC_API_KEY", "test-key")
-    monkeypatch.setenv("VOLC_REALTIME_VOICE", " custom-voice ")
+    monkeypatch.setenv("VOLC_REALTIME_VOICE", "legacy-voice")
+    monkeypatch.setenv("VOLC_REALTIME_VOICE_FEMALE", " custom-voice ")
     provider = SeedRealtimeProvider.from_env()
     history = [{"role": "user", "text": "小时候"}, {"role": "assistant", "text": "在哪里？"}]
     pcm = bytes(range(32)) * 20
 
     async def exchange():
-        async with provider.session("访谈", history) as seed:
+        async with provider.session("访谈", history, voice=call_voice) as seed:
             assert seed.dialog_id == "upstream-dialog"
             await seed.greet("你好")
             await seed.send_audio(pcm)
@@ -72,13 +81,64 @@ def test_session_stream_and_close_with_pending_transcript(monkeypatch):
         "instructions": "访谈",
         "audio": {
             "input": {"format": {"type": "pcm", "rate": 16000}},
-            "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": "custom-voice"},
+            "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": expected_voice},
         },
     }
-    assert frames[0]["extension"]["dialog"]["dialog_context"] == history
+    assert frames[0]["extension"] == {"dialog": {"dialog_context": history}}
     assert frames[1]["text"] == "你好"
     assert base64.b64decode(frames[2]["audio"]) == pcm
     socket.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("history", [[], [{"role": "user", "text": "以前的家。"}]])
+def test_image_session_adds_video_and_sends_one_jpeg(monkeypatch, history):
+    socket = fake_upstream(monkeypatch, CREATED)
+    jpeg = b"\xff\xd8photo\xff\xd9"
+
+    async def exchange():
+        async with SeedRealtimeProvider("test-key").session("访谈", history, with_image=True) as seed:
+            await seed.send_image(jpeg)
+
+    asyncio.run(exchange())
+    create, image, close = sent_frames(socket)
+    extension = {"video": {"frame_format": "JPEG", "frame_rate": 2}}
+    if history:
+        extension["dialog"] = {"dialog_context": history}
+    assert create["extension"] == extension
+    assert image["type"] == "input_image_buffer.append" and image["frame_id"] == "frame_1"
+    assert base64.b64decode(image["image"], validate=True) == jpeg
+    assert close["type"] == "session.close"
+
+
+def test_photo_trigger_paces_the_original_recording_after_five_silent_frames(monkeypatch):
+    socket = fake_upstream(monkeypatch)
+    now = 0.0
+    sent_at = []
+
+    async def send(_frame):
+        nonlocal now
+        sent_at.append(now)
+        now += 0.003  # 发送耗时应计入 20 ms 帧间隔。
+
+    async def sleep(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr(client, "monotonic", lambda: now)
+    monkeypatch.setattr(client.asyncio, "sleep", sleep)
+    socket.send.side_effect = send
+    asyncio.run(client.SeedSession(socket).send_photo_trigger())
+
+    frames = sent_frames(socket)
+    assert len(frames) == 86 and all(frame["type"] == "input_audio_buffer.append" for frame in frames)
+    pcm = [base64.b64decode(frame["audio"], validate=True) for frame in frames]
+    assert all(len(chunk) == 640 for chunk in pcm) and pcm[:5] == [bytes(640)] * 5
+    recording = b"".join(pcm[5:])
+    # 实测 WAV 的原始 25,732 个 16 位单声道样本；尾部仅补齐最后一帧。
+    assert hashlib.sha256(recording[:51464]).hexdigest() == "dbe32179ef31985fdb39e6076a97215cab35a4001911bb455ca3ee659fd88be5"
+    assert recording[51464:] == bytes(376)
+    assert sent_at == pytest.approx([i * 0.02 for i in range(86)])
+    assert now == pytest.approx(1.72)
 
 
 def test_unpaired_interview_history_preserves_roles_and_content(monkeypatch):

@@ -9,6 +9,10 @@ const MAX_SEND_QUEUE = 64000;
 const PLAYBACK_RATE = 24000;
 const MAX_PLAYBACK_SECONDS = 60;
 const AUDIO_RESUME_TIMEOUT = 4000;
+// 首段播报（已保存的首问/恢复开场）期间不上行麦克风：外放时喇叭声会被
+// 服务端判停当成用户插话，把整段开场取消掉。播完立即恢复上行。
+// 这段等待只在 ready 明确要求开场播报时生效，超时是为了防止开场没播出来。
+const OPENING_HOLD_MS = 5000;
 
 function deferred() {
   let resolve, reject;
@@ -37,8 +41,7 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
   let preparing, joining, stopping, timer, active = false, closed = false;
   let terminalError;
   let playbackEnd = 0;
-  let referenceResumeOpening = false;
-  let outputRecovery, pendingListening;
+  let outputRecovery, pendingListening, openingHold = false, openingTimer;
   const sources = new Set();
   const canceled = () => new DOMException('语音连接已取消。', 'AbortError');
 
@@ -78,7 +81,20 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
     return attempt.promise;
   }
 
+  // 首段播报还没开始就一直没有声音时，也要把麦克风放出来。
+  function holdOpening() {
+    openingHold = true;
+    clearTimeout(openingTimer);
+    openingTimer = setTimeout(releaseOpeningHold, OPENING_HOLD_MS);
+  }
+
+  function releaseOpeningHold() {
+    openingHold = false;
+    clearTimeout(openingTimer);
+  }
+
   function clearPlayback() {
+    releaseOpeningHold();
     pendingListening = null;
     for (const source of sources) {
       source.onended = null;
@@ -89,21 +105,26 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
     playbackEnd = 0;
   }
 
-  function releaseMedia() {
-    active = false;
-    if (capture) {
-      capture.onprocessorerror = null;
-      capture.port.onmessage = null;
-      capture.port.close();
-      capture.disconnect();
-      capture = null;
-    }
+  function stopInput() {
     input?.disconnect();
     input = null;
     if (stream) {
       for (const track of stream.getAudioTracks()) track.onended = null;
       stopMicrophoneStream(stream);
       stream = null;
+    }
+  }
+
+  function releaseMedia() {
+    active = false;
+    releaseOpeningHold();
+    stopInput();
+    if (capture) {
+      capture.onprocessorerror = null;
+      capture.port.onmessage = null;
+      capture.port.close();
+      capture.disconnect();
+      capture = null;
     }
     clearPlayback();
     if (context) {
@@ -175,6 +196,9 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
         capture.onprocessorerror = () => finish(new Error('麦克风采音失败，请重新开始讲述。'));
         capture.port.onmessage = ({ data }) => {
           if (!active || closed) return;
+          if (data === 'flushed') { sendStop(); return; }
+          // 开场播报的声音还在喇叭里响着，这时上行只会把回声送成“用户插话”。
+          if (openingHold) return;
           try {
             if (socket.bufferedAmount > MAX_SEND_QUEUE) throw new Error('语音网络拥堵，请重新连接。');
             socket.send(data.pcm);
@@ -188,7 +212,7 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
   }
 
   function play(pcm) {
-    if (!active) return;
+    if (!active || stopping) return;
     if (context.state !== 'running') void ensureOutput(context);
     if (!(pcm instanceof ArrayBuffer) || !pcm.byteLength || pcm.byteLength % 2) {
       throw new Error('收到的语音分片格式无效。');
@@ -201,16 +225,21 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
     const buffer = context.createBuffer(1, samples, PLAYBACK_RATE);
     const output = buffer.getChannelData(0), input = new DataView(pcm);
     for (let i = 0; i < samples; i++) output[i] = input.getInt16(i * 2, true) / 32768;
+    if (openingHold) clearTimeout(openingTimer);
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);
-    // Feed the scheduled sound to the worklet as an echo reference only for
-    // the resume cue. Input 0 remains the live microphone throughout.
-    if (referenceResumeOpening) source.connect(capture, 0, 1);
+    // Every spoken chunk is also the echo reference. The saved opening plays
+    // before the user has said anything, so its own sound is what the
+    // microphone hears first; leaving it unreferenced lets the provider's VAD
+    // treat the loudspeaker as a user turn and cancel the opening.
+    // Input 0 remains the live microphone throughout.
+    source.connect(capture, 0, 1);
     sources.add(source);
     source.onended = () => {
       if (!sources.delete(source)) return;
       source.disconnect();
+      if (!sources.size) releaseOpeningHold();
       if (!sources.size && pendingListening && active) {
         const event = pendingListening;
         pendingListening = null;
@@ -229,7 +258,6 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
     try {
       id = normalizeId(sessionId);
       frame = startFrame(options);
-      referenceResumeOpening = frame.resume_kind === 'pause_continue';
     } catch (error) { finish(error); return joining.promise; }
     prepareMicrophone().then(() => {
       if (closed) return;
@@ -246,8 +274,11 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
           if (typeof data !== 'string') { play(data); return; }
           const event = JSON.parse(data);
           if (event.type === 'error') {
+            // Older servers can finish saving the available text and only lack a tail acknowledgement.
+            if (stopping && event.code === 'VOICE_TAIL_UNCONFIRMED') { finish(); return; }
             const error = new Error(event.message || '语音服务暂时不可用。');
             error.status = event.status;
+            error.code = event.code;
             finish(error);
             return;
           }
@@ -256,17 +287,17 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
             capture.connect(context.destination);
             input.connect(capture);
             active = true;
+            // 服务端要先播报已保存的首问/恢复开场时，等它播完再上行麦克风。
+            if (event.opening === true) holdOpening();
             joining.resolve();
           } else if (event.type === 'speaking' || event.type === 'listening') {
-            if (!active) return;
-            if (event.type === 'listening') referenceResumeOpening = false;
+            if (!active || stopping) return;
             if (event.type === 'listening' && sources.size) {
               pendingListening = event;
               return;
             }
             pendingListening = null;
           } else if (event.type === 'interrupt') {
-            referenceResumeOpening = false;
             clearPlayback();
           } else if (event.type === 'stopped') {
             if (!active && !stopping) throw new Error('语音连接在接通前已结束，请重试。');
@@ -277,26 +308,39 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
           onEvent(event);
         } catch (error) { finish(error); }
       };
-      socket.onerror = socket.onclose = () => finish(new Error(stopping
-        ? '语音连接已中断，尚未确认最后一段讲述已保存。' : '语音连接已中断，请检查网络后重试。'));
+      socket.onerror = socket.onclose = () => finish(new Error('语音连接已中断，请检查网络后重试。'));
     }).catch(finish);
     return joining.promise;
+  }
+
+  function sendStop() {
+    if (!active) return;
+    releaseMedia();
+    clearTimeout(timer);
+    try {
+      socket.send(JSON.stringify({ type: 'stop' }));
+      timer = setTimeout(() => finish(new Error('通话结束请求超时，请重试。')), STOP_TIMEOUT);
+    } catch (error) { finish(error); }
   }
 
   function stop({ unload = false } = {}) {
     if (closed) return Promise.resolve();
     if (stopping) {
-      if (unload) finish();
+      if (unload) { sendStop(); finish(); }
       return stopping.promise;
     }
     stopping = deferred();
     if (!active) { finish(); return stopping.promise; }
-    releaseMedia();
-    try {
-      socket.send(JSON.stringify({ type: 'stop' }));
+    if (unload || context.state !== 'running') {
+      sendStop();
       if (unload) finish();
-      else timer = setTimeout(() => finish(new Error('尚未确认语音讲述已保存，请刷新后核对。')), STOP_TIMEOUT);
-    } catch (error) { finish(error); }
+    } else {
+      stopInput();
+      clearPlayback();
+      // A device can suspend the audio thread while the last PCM frame is being flushed.
+      timer = setTimeout(sendStop, 200);
+      capture.port.postMessage('flush');
+    }
     return stopping.promise;
   }
 

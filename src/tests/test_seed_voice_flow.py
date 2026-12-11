@@ -13,7 +13,7 @@ import pytest
 
 from src.api.interview.router import interview_error, router as interview_router
 from src.api.voice import router as voice_router
-from src.common.volcengine_seed import SeedError
+from src.common.volcengine_seed import SeedDisconnected, SeedError
 from src.service.interview import InterviewError
 from src.service.voice import SeedVoiceService
 from src.tests.workflow_support import make_interview_flow
@@ -42,6 +42,8 @@ class QueueProvider:
             event("response.output_audio.done", **opening_audio_ids),
         ]
         self.on_audio = []
+        self.on_trigger = []
+        self.photo_inputs = []
         self.on_commit = []
         self.audio = []
         self.greetings = []
@@ -51,9 +53,11 @@ class QueueProvider:
         self.close_delay = 0
 
     @asynccontextmanager
-    async def session(self, instructions, history):
+    async def session(self, instructions, history, *, voice, with_image=False):
         self.connections += 1
         self.history = history
+        self.voice = voice
+        self.with_image = with_image
         try:
             yield self
         finally:
@@ -78,6 +82,14 @@ class QueueProvider:
         for message in self.on_audio:
             self.events.put_nowait(message)
 
+    async def send_image(self, jpeg):
+        self.photo_inputs.append(jpeg)
+
+    async def send_photo_trigger(self):
+        self.photo_inputs.append("trigger")
+        for message in self.on_trigger:
+            self.events.put_nowait(message)
+
     async def commit_audio(self):
         self.commits += 1
         for message in self.on_commit:
@@ -94,9 +106,13 @@ class QueueProvider:
 @pytest.fixture
 def voice(monkeypatch):
     flow = make_interview_flow(monkeypatch)
+    monkeypatch.setenv("VOLC_REALTIME_VOICE_FEMALE", " test-female-voice ")
+    monkeypatch.setenv("VOLC_REALTIME_VOICE_MALE", " test-male-voice ")
     app = FastAPI()
     app.state.auth = Mock()
     app.state.auth.get_user.return_value = {"id": 1, "is_guest": False}
+    app.state.basic_info = Mock()
+    app.state.basic_info.get.return_value = {"gender": None}
     app.state.interview = flow.service
     provider = QueueProvider()
     app.state.seed_voice = SeedVoiceService(provider, flow.service)
@@ -133,7 +149,7 @@ def receive_through(ws, kind):
 def connected(voice):
     with voice.client.websocket_connect(voice.url, headers={"Origin": ORIGIN}) as ws:
         ws.send_json(event("start", token="test-member"))
-        assert ws.receive_json() == event("ready")
+        assert ws.receive_json() == event("ready", opening=True)
         greeting = receive_through(ws, "listening")
         assert any(isinstance(m, dict) and m.get("text") == voice.opening for m in greeting)
         assert [m for m in greeting if isinstance(m, bytes)] == [OPENING_AUDIO]
@@ -145,11 +161,102 @@ def messages(voice):
     return [(m["role"], m["content"]) for m in voice.client.get(voice.path).json()["messages"]]
 
 
-def test_closing_tab_releases_voice_claim(voice):
+def upload_photo(voice):
+    voice.flow.media.read_voice_frame.return_value = b"jpeg"
+    result = voice.client.post(voice.path + "/photos", files={"photo": ("a.png", b"photo", "image/png")})
+    assert result.status_code == 201 and voice.provider.connections == 0
+    return result.json()["message_id"]
+
+
+def test_photo_starts_one_reply_without_saving_or_displaying_the_trigger(voice):
+    photo_id = upload_photo(voice)
+    cue = "我发送了一张图片"
+    reply = "这是您小时候住过的院子吗？"
+    provider = voice.provider
+    provider.on_trigger = [
+        event(ASR + "started", item_id="photo"),
+        event(ASR + "delta", item_id="photo", delta="我发送了"),
+        event("response.created", question_id="photo"),
+        event("response.output_audio.started", response_id="r1"),
+        event("response.output_text.done", response_id="r1", text=reply),
+        event("response.output_audio.delta", delta=base64.b64encode(SOUND).decode()),
+        event(ASR + "completed", item_id="photo", transcript=cue),
+        event("response.output_audio.done", response_id="r1"),
+    ]
+    with voice.client.websocket_connect(voice.url, headers={"Origin": ORIGIN}) as ws:
+        ws.send_json(event("start", token="test-member"))
+        assert ws.receive_json() == event("ready", photo=True, opening=True)
+        assert provider.with_image and provider.photo_inputs == [b"jpeg", "trigger"]
+        assert not provider.greetings and not provider.audio
+        frames = receive_through(ws, "turn.saved")
+        assert [m for m in frames if isinstance(m, bytes)] == [SOUND]
+        assert [m["text"] for m in frames if isinstance(m, dict) and "text" in m] == [reply]
+        row = next(iter(voice.flow.repository.rows.values()))
+        assert row["context"][-1]["data"]["additional_kwargs"]["source_message_id"] == int(photo_id)
+        assert messages(voice) == [("assistant", voice.opening), ("user", ""), ("assistant", reply)]
+
+        # 真实用户即使说了同一句话，也应保留。
+        provider.on_audio = [
+            event(ASR + "completed", item_id="speech", transcript=cue),
+            event("response.created", question_id="speech"),
+            event("response.output_text.done", response_id="r2", text="您还记得当时的情景吗？"),
+            event("response.output_audio.done", response_id="r2"),
+        ]
+        ws.send_bytes(MIC)
+        assert receive_through(ws, "caption")[-1]["text"] == cue
+        receive_through(ws, "turn.saved")
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+    assert messages(voice)[-2] == ("user", cue)
+    assert provider.commits == 0
+    voice.flow.model.assert_not_called()
+
+
+def test_disconnected_photo_trigger_is_not_replayed_on_reconnect(voice):
+    upload_photo(voice)
+    voice.provider.on_trigger = [event(ASR + "delta", item_id="photo", delta="我发送"),
+                                 SeedError("语音服务连接已中断。")]
+    with voice.client.websocket_connect(voice.url, headers={"Origin": ORIGIN}) as ws:
+        ws.send_json(event("start", token="test-member"))
+        assert ws.receive_json()["status"] == 502
+    assert messages(voice) == [("assistant", voice.opening), ("user", "")]
     with voice.client.websocket_connect(voice.url, headers={"Origin": ORIGIN}) as ws:
         ws.send_json(event("start", token="test-member"))
         assert ws.receive_json() == event("ready")
+        assert not voice.provider.with_image and voice.provider.photo_inputs == [b"jpeg", "trigger"]
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+    voice.flow.model.assert_not_called()
+
+
+def test_closing_tab_releases_voice_claim(voice):
+    with voice.client.websocket_connect(voice.url, headers={"Origin": ORIGIN}) as ws:
+        ws.send_json(event("start", token="test-member"))
+        assert ws.receive_json() == event("ready", opening=True)
     assert voice.client.patch(voice.path + "/mode", json={"resume_mode": "voice"}).status_code == 200
+
+
+def test_suspended_mini_program_without_disconnect_commits_tail_and_releases_claim(voice, monkeypatch):
+    from importlib import import_module
+    monkeypatch.setattr(import_module("src.api.voice.router"), "MINI_FRAME_IDLE_SECONDS", 0.1)
+    voice.provider.on_audio = [
+        event(ASR + "started", item_id="last"),
+        event(ASR + "delta", item_id="last", delta="搬回"),
+    ]
+    voice.provider.on_commit = [
+        event("input_audio_buffer.committed"),
+        event(ASR + "completed", item_id="last", transcript="搬回了老家。"),
+    ]
+    with voice.client.websocket_connect(voice.url.replace("/voice/ws", "/voice/mini-ws"),
+                                        headers={"Authorization": "Bearer " + "m" * 43}) as ws:
+        ws.send_json(event("start"))
+        receive_through(ws, "listening")
+        ws.send_bytes(MIC)
+        # WeChat is suspended while the native socket remains connected.
+        assert receive_through(ws, "stopped")[-1] == {"type": "stopped", "reason": "frame_idle"}
+        assert voice.client.patch(voice.path + "/mode", json={"resume_mode": "voice"}).status_code == 200
+    assert voice.provider.commits == 1
+    assert messages(voice)[-1] == ("user", "搬回了老家。")
 
 
 def test_one_voice_turn_is_played_and_persisted_once(voice):
@@ -201,6 +308,21 @@ def test_stop_after_only_the_opening(voice):
     assert messages(voice) == [("assistant", voice.opening)]
 
 
+@pytest.mark.parametrize(("gender", "expected_voice"), [
+    ("male", "test-female-voice"),
+    ("female", "test-male-voice"),
+    (None, "test-female-voice"),
+])
+def test_call_selects_voice_from_member_gender(voice, gender, expected_voice):
+    basic_info = voice.client.app.state.basic_info
+    basic_info.get.return_value = {"gender": gender}
+    with connected(voice) as ws:
+        basic_info.get.assert_called_once_with(1)
+        assert voice.provider.voice == expected_voice
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+
+
 @pytest.mark.parametrize("cancel_opening", [True, False])
 def test_late_opening_audio_does_not_interrupt_first_reply(voice, cancel_opening):
     late_done = voice.provider.on_greet.pop()
@@ -219,7 +341,7 @@ def test_late_opening_audio_does_not_interrupt_first_reply(voice, cancel_opening
     ]
     with voice.client.websocket_connect(voice.url, headers={"Origin": ORIGIN}) as ws:
         ws.send_json(event("start", token="test-member"))
-        assert ws.receive_json() == event("ready")
+        assert ws.receive_json() == event("ready", opening=True)
         ws.send_bytes(MIC)
         frames = receive_through(ws, "turn.saved")
         assert [m for m in frames if isinstance(m, bytes)] == [OPENING_AUDIO, SOUND]
@@ -253,7 +375,7 @@ def test_stop_commits_pending_speech_and_saves_the_final_transcript(voice):
     voice.flow.model.assert_not_called()
 
 
-def test_stop_after_new_pcm_waits_for_the_current_commit_acknowledgement(voice):
+def test_stop_after_new_pcm_waits_for_the_last_transcript(voice):
     with connected(voice) as ws:
         voice.provider.on_audio = [
             event(ASR + "completed", item_id="first", transcript="我住在河边。"),
@@ -283,36 +405,199 @@ def test_stop_after_new_pcm_waits_for_the_current_commit_acknowledgement(voice):
     assert messages(voice)[-2:] == [("user", "后来搬到了城里。"), ("assistant", "当时住在哪儿？")]
 
 
-def test_stop_timeout_keeps_the_last_asr_draft(voice, monkeypatch):
+@pytest.mark.parametrize("tail_text", ["七下", None])
+def test_previous_final_cannot_acknowledge_a_later_quiet_frame(voice, monkeypatch, tail_text):
     monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.2)
     with connected(voice) as ws:
         voice.provider.on_audio = [
-            event(ASR + "started", item_id="last"),
-            event(ASR + "delta", item_id="last", delta="我后来回了老家。"),
+            event(ASR + "started", item_id="previous"),
+            event(ASR + "delta", item_id="previous", delta="我之前"),
         ]
         ws.send_bytes(MIC)
         receive_through(ws, "caption")
+        # While a quiet second utterance is in flight, the provider finishes
+        # transcribing the FIRST utterance. Only its text has been confirmed.
+        voice.provider.on_audio = [event(ASR + "completed", item_id="previous", transcript="我之前住在乡下。")]
+        ws.send_bytes(b"\x01\x00" + bytes(638))
+        receive_through(ws, "caption")
+        voice.provider.on_commit = [event("input_audio_buffer.committed")]
+        if tail_text:
+            voice.provider.on_commit.extend([
+                event(ASR + "started", item_id="quiet"),
+                event(ASR + "completed", item_id="quiet", transcript=tail_text),
+            ])
+        ws.send_json(event("stop"))
+        assert receive_through(ws, "stopped")[-1] == {"type": "stopped"}
+    assert voice.provider.commits == 1
+    saved = [message["data"]["content"] for message in next(iter(voice.flow.repository.rows.values()))["context"]
+             if message["type"] == "human"]
+    assert saved == (["我之前住在乡下。", tail_text] if tail_text else ["我之前住在乡下。"])
+
+
+@pytest.mark.parametrize("reply_complete", [True, False])
+def test_close_receipt_timeout_after_saved_transcript_returns_stopped(voice, monkeypatch, reply_complete):
+    monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.2)
+
+    async def finish_without_receipt():
+        pass
+
+    monkeypatch.setattr(voice.provider, "finish", finish_without_receipt)
+    with connected(voice) as ws:
+        voice.provider.on_audio = [
+            event(ASR + "completed", item_id="saved", transcript="我住在河边。"),
+            event("response.created", question_id="saved"),
+            event("response.output_text.done", response_id="r1", text="河边有什么？"),
+        ]
+        if reply_complete:
+            voice.provider.on_audio.append(event("response.output_audio.done", response_id="r1"))
+        ws.send_bytes(MIC)
+        receive_through(ws, "turn.saved" if reply_complete else "caption")
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+    assert messages(voice)[-2:] == [("user", "我住在河边。"), ("assistant", "河边有什么？")]
+
+
+def test_save_failure_is_not_reported_as_stopped_or_tail_review(voice, monkeypatch):
+    import psycopg
+
+    repository = voice.flow.repository
+    original_save = repository.save
+    with connected(voice) as ws:
+        # The cleanup pass can retry the write, but it must not hide the
+        # original database error or offer the client a tail-review bypass.
+        def fail_once(**kwargs):
+            monkeypatch.setattr(repository, "save", original_save)
+            raise psycopg.OperationalError("test")
+
+        monkeypatch.setattr(repository, "save", fail_once)
+        voice.provider.on_audio = [event(ASR + "completed", item_id="last", transcript="最后一句。")]
+        ws.send_bytes(MIC)
+        error = receive_through(ws, "error")[-1]
+    assert error == {"type": "error", "status": 503, "code": "INTERVIEW_SAVE_PENDING", "message": "会话保存失败，请重试"}
+
+
+@pytest.mark.parametrize(("permanent", "extra_tail"), [(False, False), (True, False), (False, True)])
+def test_hangup_reports_the_result_of_retrying_a_final_transcript_write(voice, monkeypatch, permanent, extra_tail):
+    import psycopg
+
+    monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.15)
+    repository = voice.flow.repository
+    original_save = repository.save
+    with connected(voice) as ws:
+        voice.provider.on_audio = [event(ASR + "delta", item_id="last", delta="我住在")]
+        ws.send_bytes(MIC)
+        receive_through(ws, "caption")
+        if extra_tail:
+            voice.provider.on_audio = []
+            ws.send_bytes(b"\x01\x00" + bytes(638))
+
+        def fail_write(**kwargs):
+            if not permanent:
+                monkeypatch.setattr(repository, "save", original_save)
+            raise psycopg.OperationalError("test")
+
+        monkeypatch.setattr(repository, "save", fail_write)
+        voice.provider.on_commit = [
+            event("input_audio_buffer.committed"),
+            event(ASR + "completed", item_id="last", transcript="我住在河边。"),
+        ]
+        ws.send_json(event("stop"))
+        if permanent:
+            error = receive_through(ws, "error")[-1]
+            assert (error["status"], error["code"]) == (503, "INTERVIEW_SAVE_PENDING")
+        else:
+            assert receive_through(ws, "stopped")[-1] == {"type": "stopped"}
+    saved = [m["data"]["content"] for m in next(iter(repository.rows.values()))["context"] if m["type"] == "human"]
+    assert saved == ([] if permanent else ["我住在河边。"])
+
+
+@pytest.mark.parametrize("mini_program", [False, True])
+@pytest.mark.parametrize("outcome", ["timeout", "blank_final", "asr_failed", "disconnected"])
+def test_stop_keeps_the_last_nonempty_asr_draft(voice, monkeypatch, mini_program, outcome):
+    monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.12)
+    url = voice.url.replace("/voice/ws", "/voice/mini-ws") if mini_program else voice.url
+    headers = {"Authorization": "Bearer " + "m" * 43} if mini_program else {"Origin": ORIGIN}
+    with voice.client.websocket_connect(url, headers=headers) as ws:
+        ws.send_json(event("start") if mini_program else event("start", token="test-member"))
+        receive_through(ws, "listening")
+        voice.provider.on_audio = [
+            event(ASR + "started", item_id="last"),
+            event(ASR + "delta", item_id="last", delta="七下"),
+        ]
+        ws.send_bytes(b"\x01\x00" + bytes(638))
+        receive_through(ws, "caption")
+        voice.provider.on_commit = [event("input_audio_buffer.committed"), event(ASR + "delta", item_id="last", delta=" ")]
+        if outcome == "blank_final":
+            voice.provider.on_commit.append(event(ASR + "completed", item_id="last", transcript=" "))
+        elif outcome == "asr_failed":
+            voice.provider.on_commit.append(event(ASR + "failed", item_id="last"))
+        elif outcome == "disconnected":
+            voice.provider.on_commit.append(SeedDisconnected("语音服务连接已中断。"))
+        ws.send_json(event("stop"))
+        assert receive_through(ws, "stopped")[-1] == {"type": "stopped"}
+    assert voice.provider.commits == 1
+    assert messages(voice) == [("assistant", voice.opening), ("user", "七下")]
+
+
+def test_stop_keeps_older_draft_when_extra_audio_has_no_words(voice, monkeypatch):
+    monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.1)
+    with connected(voice) as ws:
+        voice.provider.on_audio = [event(ASR + "delta", item_id="old", delta="我后来")]
+        ws.send_bytes(MIC)
+        receive_through(ws, "caption")
+        voice.provider.on_audio = []
+        ws.send_bytes(b"\x01\x00" + bytes(638))
         voice.provider.on_commit = [event("input_audio_buffer.committed")]
         ws.send_json(event("stop"))
-        frames = receive_through(ws, "stopped")
-        assert all(m["type"] != "error" for m in frames)
-    assert voice.provider.commits == 1
-    assert messages(voice) == [("assistant", voice.opening), ("user", "我后来回了老家。")]
+        assert receive_through(ws, "stopped")[-1] == {"type": "stopped"}
+    assert messages(voice)[-1] == ("user", "我后来")
 
 
-@pytest.mark.parametrize(("closed", "expected_status"), [(True, 502), (False, 503)])
-def test_commit_receipt_without_final_asr_cannot_acknowledge_a_stop(voice, monkeypatch, closed, expected_status):
+def test_failed_tail_draft_write_remains_a_storage_error(voice, monkeypatch):
+    import psycopg
+
+    monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.1)
+    with connected(voice) as ws:
+        voice.provider.on_audio = [event(ASR + "delta", item_id="last", delta="我后来")]
+        ws.send_bytes(MIC)
+        receive_through(ws, "caption")
+        monkeypatch.setattr(voice.flow.repository, "save", Mock(side_effect=psycopg.OperationalError("test")))
+        voice.provider.on_commit = [event("input_audio_buffer.committed")]
+        ws.send_json(event("stop"))
+        error = receive_through(ws, "error")[-1]
+    assert error == {"type": "error", "status": 503, "code": "INTERVIEW_SAVE_PENDING", "message": "会话保存失败，请重试"}
+
+
+@pytest.mark.parametrize("outcome", ["closed", "timeout", "blank_final", "asr_failed"])
+def test_stop_without_any_recognized_text_does_not_create_a_message(voice, monkeypatch, outcome):
     monkeypatch.setattr("src.service.voice.service.STOP_TIMEOUT", 0.2)
     with connected(voice) as ws:
         voice.provider.on_commit = [event("input_audio_buffer.committed")]
-        if closed:
+        if outcome == "closed":
             voice.provider.on_commit.append(event("session.closed"))
+        elif outcome == "blank_final":
+            voice.provider.on_commit.append(event(ASR + "completed", item_id="empty", transcript=" "))
+        elif outcome == "asr_failed":
+            voice.provider.on_commit.append(event(ASR + "failed", item_id="empty"))
         ws.send_bytes(MIC)
         ws.send_json(event("stop"))
-        assert receive_through(ws, "error")[-1]["status"] == expected_status
+        assert receive_through(ws, "stopped")[-1] == {"type": "stopped"}
         assert ws.receive()["type"] == "websocket.close"
     assert voice.provider.commits == 1
     assert messages(voice) == [("assistant", voice.opening)]
+
+
+def test_invalid_provider_event_at_hangup_keeps_draft_and_reports_error(voice):
+    with connected(voice) as ws:
+        voice.provider.on_audio = [event(ASR + "delta", item_id="last", delta="七下")]
+        ws.send_bytes(MIC)
+        receive_through(ws, "caption")
+        voice.provider.on_commit = [SeedError("语音服务返回了无效的消息。")]
+        ws.send_json(event("stop"))
+        assert receive_through(ws, "error")[-1] == {
+            "type": "error", "status": 502, "message": "语音服务返回了无效的消息。"
+        }
+    assert messages(voice)[-1] == ("user", "七下")
 
 
 def test_upstream_disconnect_preserves_both_final_transcripts_waiting_for_replies(voice):
@@ -321,7 +606,7 @@ def test_upstream_disconnect_preserves_both_final_transcripts_waiting_for_replie
             event(ASR + "completed", item_id="a", transcript="我在乡下长大。"),
             event("response.created", question_id="a"),
             event(ASR + "completed", item_id="b", transcript="后来去了城里。"),
-            SeedError("语音服务连接已中断。"),
+            SeedDisconnected("语音服务连接已中断。"),
         ]
         ws.send_bytes(MIC)
         assert receive_through(ws, "error")[-1]["status"] == 502

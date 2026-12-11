@@ -378,13 +378,16 @@ function errorPayload(payload, fallback) {
   };
 }
 
-async function request(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, responseType = "json", redirectOnUnauthorized = true, preserveAuthOnUnauthorized = false, authToken, expectedSessionId } = {}) {
+async function request(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, responseType = "json", redirectOnUnauthorized = true, preserveAuthOnUnauthorized = false, authToken, expectedSessionId, signal } = {}) {
   const ownerToken = getAuthToken();
   const ownerVersion = authVersion;
   const assertOwner = () => {
     if (ownerVersion !== authVersion || ownerToken !== getAuthToken()) throw changedContext();
   };
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
   const options = {
     method,
@@ -435,6 +438,7 @@ async function request(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT
     }
     return payload;
   } catch (error) {
+    if (signal?.aborted) throw error;
     if (error instanceof ApiError) throw error;
     if (error?.name === "AbortError") {
       throw new ApiError("请求超时，请检查网络后重试。", {
@@ -447,6 +451,7 @@ async function request(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT
     });
   } finally {
     window.clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -705,7 +710,7 @@ function audioFileExtension(mimeType) {
   }[baseMimeType] || "bin";
 }
 
-export function transcribeSpeech(audio, mimeType, languageHint = "") {
+export function transcribeSpeech(audio, mimeType, languageHint = "", { signal } = {}) {
   const form = new FormData();
   const actualMimeType = String(mimeType || audio?.type || "").trim();
   const normalizedLanguageHint = String(languageHint || "").trim();
@@ -718,6 +723,7 @@ export function transcribeSpeech(audio, mimeType, languageHint = "") {
   return request(`${API_PREFIX}/speech/transcribe`, {
     method: "POST",
     body: form,
+    signal,
   });
 }
 

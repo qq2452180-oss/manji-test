@@ -14,10 +14,10 @@ const pageNames = {
 };
 
 const prototypePageNames = {
-  'index.html': '人生轨迹',
+  'index.html': '访谈首页',
   'history.html': '讲述记录',
 };
-const connectedPageNames = { ...prototypePageNames, 'profile-edit.html': '我的', 'organizing.html': '人生轨迹' };
+const connectedPageNames = { ...prototypePageNames, 'profile-edit.html': '我的', 'organizing.html': '访谈首页' };
 
 export function pageBackLabel(href) {
   const url = new URL(href, location.href);

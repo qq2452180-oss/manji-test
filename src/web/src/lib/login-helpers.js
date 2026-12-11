@@ -9,7 +9,8 @@ export function safeNext(value, origin, base = '/web2/') {
     const url = new URL(value, origin + base);
     if (url.origin !== origin || url.username || url.password) return fallback;
     if (!url.pathname.startsWith(base)) return fallback;
-    if (url.pathname !== base && !pages.has(url.pathname.slice(base.length))) return fallback;
+    const aiEditor = url.pathname === '/web/biography-ai.html';
+    if (url.pathname !== base && !aiEditor && !pages.has(url.pathname.slice(base.length))) return fallback;
     return url.pathname + url.search;
   } catch (_) { return fallback; }
 }

@@ -5,7 +5,8 @@ import ChapterTopics from '../components/ChapterTopics.vue';
 import WorkflowNav from '../components/WorkflowNav.vue';
 import { useBackgroundFinishing } from '../composables/background-finishing.js';
 import { getAuthToken } from '../lib/api.js';
-import { getCatalog, getHome, normalizeId, saveBirthDecade } from '../lib/workflow-api.js';
+import { formatBasicInfo } from '../lib/basic-info.js';
+import { getBasicInfo, getBirthDecades, getCatalog, getHome, normalizeId, saveBirthDecade } from '../lib/workflow-api.js';
 import { biographyUrl, homeUrl, interviewUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
 import { navigate } from '../lib/navigation.js';
 import '../styles/prototype-home.css';
@@ -15,13 +16,14 @@ let chapterId = '';
 try { if (params.getAll('chapter_id').length === 1) chapterId = normalizeId(params.get('chapter_id')); }
 catch (_) { /* An invalid optional filter falls back to the first available chapter. */ }
 const chapters = ref([]), initialChapterId = ref(chapterId);
-const birthDecade = ref(null), saving = ref(false), saveError = ref('');
-const gender = ref(null);
-const genderLabel = computed(() => ({ male: '男', female: '女' })[gender.value] || '');
-const occupation = ref(null), occupationError = ref(''), occupationStatus = ref('');
+// 目录保留初次选择，修改主人公资料只更新首页展示。
+const selection = ref(null), saving = ref(false), saveError = ref('');
+const birthDecades = ref([]);
+const profileSummary = ref(''), profileError = ref(false);
+const occupationError = ref(''), occupationStatus = ref('');
 const homeHeading = ref(null);
 const loading = ref(true), error = ref(''), privateError = ref(''), authRequired = ref(false);
-const showingProfile = computed(() => !loading.value && !error.value && !birthDecade.value);
+const showingProfile = computed(() => !loading.value && !error.value && !selection.value);
 const progress = ref([]), progressLoading = ref(false);
 const toldTopics = computed(() => progress.value.filter(item => item.story_id).map(item => ({
   chapterId: String(item.chapter_id), contentId: String(item.topic_id),
@@ -49,28 +51,46 @@ function scheduleOccupationPoll() {
   }, 3000);
 }
 function showCatalog(catalog) {
-  birthDecade.value = catalog.birth_decade;
-  gender.value = catalog.gender || null;
-  occupation.value = catalog.occupation || null;
+  selection.value = catalog.birth_decade ? {
+    birthDecade: catalog.birth_decade, gender: catalog.gender || null, occupation: catalog.occupation || null,
+  } : null;
   occupationError.value = catalog.occupation_error || '';
   occupationStatus.value = catalog.occupation_status || '';
   chapters.value = catalog.chapters.map(chapter => ({ ...chapter, id: String(chapter.id), core_contents: chapter.topics.map(topic => ({ ...topic, id: String(topic.id) })) }));
   scheduleOccupationPoll();
 }
+async function loadProfile(epoch = version) {
+  profileError.value = false;
+  try {
+    const profile = await getBasicInfo();
+    if (alive && epoch === version) profileSummary.value = formatBasicInfo(profile);
+  } catch {
+    if (alive && epoch === version) profileError.value = true;
+  }
+}
 async function load() {
   const epoch = ++version;
   stopOccupationPoll();
-  saving.value = false; saveError.value = ''; birthDecade.value = null; gender.value = null; chapters.value = [];
-  occupation.value = null; occupationError.value = ''; occupationStatus.value = '';
+  saving.value = false; saveError.value = ''; selection.value = null; chapters.value = [];
+  profileSummary.value = ''; profileError.value = false;
+  occupationError.value = ''; occupationStatus.value = '';
   loading.value = true; error.value = ''; privateError.value = ''; authRequired.value = false; progress.value = [];
   progressLoading.value = false;
   try {
     const catalog = await getCatalog();
     if (!alive || epoch !== version) return;
+    if (!catalog.birth_decade && !birthDecades.value.length) {
+      const decades = await getBirthDecades();
+      if (!alive || epoch !== version) return;
+      birthDecades.value = decades;
+    }
     showCatalog(catalog);
   } catch (cause) { if (alive && epoch === version) error.value = cause.message; }
   finally { if (alive && epoch === version) loading.value = false; }
-  if (alive && epoch === version && birthDecade.value) await loadProgress(epoch);
+  if (alive && epoch === version && selection.value) {
+    void loadProfile(epoch);
+    await loadProgress(epoch);
+  }
 }
 async function loadProgress(epoch) {
   if (!getAuthToken()) return;
@@ -98,11 +118,12 @@ async function confirmDecade({ birthDecade: decade, occupation: selectedOccupati
   try {
     const catalog = await saveBirthDecade(decade, selectedOccupation, selectedGender);
     if (!alive || epoch !== version) return;
-    if (birthDecade.value !== decade) {
+    if (!selection.value) {
       initialChapterId.value = '';
       history.replaceState(null, '', homeUrl());
     }
     showCatalog(catalog);
+    void loadProfile(epoch);
     progress.value = []; privateError.value = ''; authRequired.value = false;
     void loadProgress(epoch);
     await nextTick();
@@ -128,13 +149,13 @@ function selectTopic({ chapterId, contentId }) {
   navigate(interviewUrl({ chapterId, topicId: contentId }));
 }
 function authChanged() { void load(); }
-onMounted(() => { document.title = '慢记 · 人生轨迹'; void load(); window.addEventListener('pageshow', load); window.addEventListener('manji:auth-changed', authChanged); });
+onMounted(() => { document.title = '慢记 · 访谈'; void load(); window.addEventListener('pageshow', load); window.addEventListener('manji:auth-changed', authChanged); });
 onBeforeUnmount(() => { alive = false; ++version; stopOccupationPoll(); window.removeEventListener('pageshow', load); window.removeEventListener('manji:auth-changed', authChanged); });
 </script>
 <template>
   <main class="prototype-home connected-home" :class="{ 'is-choosing-profile': showingProfile }" data-testid="connected-home-page">
-    <header class="prototype-home-header"><a class="prototype-brand" :href="homeUrl()"><svg class="prototype-time-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3" /></svg>慢记</a><span v-if="showingProfile" class="prototype-home-section">人生轨迹</span></header>
-    <section class="prototype-home-intro"><h1 ref="homeHeading" tabindex="-1">{{ showingProfile ? '主人公资料' : '人生轨迹' }}</h1></section>
+    <header class="prototype-home-header"><a class="prototype-brand" :href="homeUrl()"><svg class="prototype-time-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3" /></svg>慢记</a><span v-if="showingProfile" class="prototype-home-section">访谈</span></header>
+    <section class="prototype-home-intro"><h1 ref="homeHeading" tabindex="-1">{{ showingProfile ? '主人公资料' : '人生访谈' }}</h1></section>
     <div v-for="job in finishNotices" :key="job.session_id" class="connected-notice" :class="{ 'connected-error': !['running', 'idle'].includes(job.status) }" :role="job.status === 'running' ? 'status' : 'alert'" data-testid="background-finish-notice">
       <template v-if="job.status === 'running'">讲述已保存，整理好后{{ job.selected_topic ? '可以从原话题查看。' : '可以在传记中查看。' }}</template>
       <template v-else>
@@ -147,11 +168,14 @@ onBeforeUnmount(() => { alive = false; ++version; stopOccupationPoll(); window.r
     <p v-if="loading" class="connected-notice" role="status">正在读取您的年代选择…</p>
     <div v-else-if="error" class="connected-notice connected-error" role="alert">{{ error }} <button class="connected-retry" @click="load">重试</button></div>
     <template v-else>
-      <DecadeSelection v-if="!birthDecade" :busy="saving" :error="saveError" @confirm="confirmDecade" />
-      <section v-if="birthDecade" aria-label="我的年代话题">
-        <div class="decade-current"><span>主人公：<strong>{{ birthDecade }} 后<span v-if="genderLabel"> · {{ genderLabel }}</span><span v-if="occupation"> · {{ occupation }}</span></strong></span></div>
+      <DecadeSelection v-if="!selection" :birth-decades="birthDecades" :busy="saving" :error="saveError" @confirm="confirmDecade" />
+      <section v-else aria-label="我的年代话题">
+        <p v-if="profileError" class="connected-notice" role="status">
+          主人公资料暂时无法读取。<button type="button" class="connected-retry" @click="loadProfile()">重试</button>
+        </p>
+        <div v-else-if="profileSummary" class="decade-current"><span>主人公：<strong>{{ profileSummary }}</strong></span></div>
         <p v-if="occupationStatus === 'generating'" class="connected-notice" role="status" data-testid="occupation-generating">正在补充职业话题，您可以先讲已有话题。</p>
-        <p v-if="occupationError || occupationStatus === 'idle'" class="connected-notice" :class="{ 'connected-error': occupationError }" :role="occupationError ? 'alert' : 'status'">{{ occupationError || '职业话题尚未补充，您可以先讲已有话题。' }} <button type="button" class="connected-retry" :disabled="saving" @click="confirmDecade({ birthDecade, occupation, gender })">{{ saving ? '正在保存…' : occupationError ? '重试补充' : '补充职业话题' }}</button></p>
+        <p v-if="occupationError || occupationStatus === 'idle'" class="connected-notice" :class="{ 'connected-error': occupationError }" :role="occupationError ? 'alert' : 'status'">{{ occupationError || '职业话题尚未补充，您可以先讲已有话题。' }} <button type="button" class="connected-retry" :disabled="saving" @click="confirmDecade(selection)">{{ saving ? '正在保存…' : occupationError ? '重试补充' : '补充职业话题' }}</button></p>
         <p v-if="saveError" class="connected-error" role="alert">{{ saveError }}</p>
         <ChapterTopics :chapters="chapters" :initial-chapter-id="initialChapterId" :told-topics="toldTopics" told-label="已讲述" :topics-disabled="progressLoading || !!privateError" @select="selectTopic" @chapter-change="selectChapter" />
         <p v-if="progressLoading" class="connected-notice" role="status">正在读取话题进度…</p>

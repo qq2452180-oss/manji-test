@@ -8,7 +8,8 @@ import psycopg
 import pytest
 
 from src.api.app import create_app
-from src.api.home.router import home_error, router
+from src.api.biography.router import router as biography_router
+from src.api.home.router import home_error, router as home_router
 from src.service.home import HomeError, HomeService
 from src.tests.test_guest_auth import bearer, guest_database  # noqa: F401
 from src.tests.test_home import home_app, new_user, save_story  # noqa: F401
@@ -25,7 +26,8 @@ def test_biography_reads_require_auth_and_reuse_private_errors(path, method):
     stories = Mock()
     app.state.home = HomeService(Mock(), stories)
     app.add_exception_handler(HomeError, home_error)
-    app.include_router(router)
+    app.include_router(home_router)
+    app.include_router(biography_router)
     with TestClient(app) as client:
         response = client.get(path)
         assert response.status_code == 401
@@ -46,7 +48,9 @@ def test_empty_biography_and_chapter_do_not_include_other_accounts(home_app, gue
         biography = client.get("/api/biography", headers=headers)
         assert biography.status_code == 200
         assert biography.headers["cache-control"] == "private, no-store"
-        assert biography.json() == {"last_story_time": None, "chapters": [], "body": None, "updated_time": None}
+        assert biography.json() == {
+            "last_story_time": None, "chapters": [], "body": None, "updated_time": None, "cover": None,
+        }
         chapter = client.get("/api/chapters/1", headers=headers)
         assert chapter.status_code == 200
         assert chapter.headers["cache-control"] == "private, no-store"
@@ -74,6 +78,7 @@ def test_all_owned_chapters_and_stories_are_ordered_without_home_limit(home_app,
 
         biography = client.get("/api/biography", headers=headers).json()
         assert biography == {
+            "cover": None,
             "body": None,
             "updated_time": None,
             "last_story_time": "2026-10-22T00:00:00+00:00",
@@ -92,6 +97,7 @@ def test_all_owned_chapters_and_stories_are_ordered_without_home_limit(home_app,
                 "story_id", "title", "body", "create_time", "source_session_id", "photo_layout", "version", "updated_time",
             )}
         assert client.get("/api/biography", headers=other_headers).json() == {
+            "cover": None,
             "body": None,
             "updated_time": None,
             "last_story_time": "2026-10-23T00:00:00+00:00",

@@ -100,6 +100,7 @@ class HomeService:
         return {
             "body": biography["body"] if biography else None,
             "updated_time": biography["updated_time"] if biography else None,
+            **({"photos": biography["photos"]} if biography and biography.get("photos") else {}),
             "last_story_time": max(
                 (chapter["last_story_time"] for chapter in chapters), default=None,
             ),
@@ -116,6 +117,8 @@ class HomeService:
             return self._biography.update(user_id, body, expected_updated_time)
         except BiographyVersionConflict as exc:
             raise HomeError(str(exc), 409) from exc
+        except ValueError as exc:
+            raise HomeError(str(exc), 422) from exc
         except psycopg.Error as exc:
             raise HomeError("传记暂时无法保存，请稍后重试", 503) from exc
 

@@ -1,0 +1,34 @@
+<view class="screen login-page">
+  <view class="title">{{passwordMode ? '账号登录' : '手机号登录'}}</view>
+  <view class="subtitle">{{passwordMode ? '使用原来的账号和密码，继续记录你的故事。' : '用原来的手机号找回故事，首次验证会创建账号。'}}</view>
+  <form bindsubmit="submit">
+    <block wx:if="{{passwordMode}}">
+      <label for="username">账号</label>
+      <input id="username" class="field" value="{{username}}" bindinput="input" data-field="username" maxlength="100" disabled="{{busy}}" />
+      <label for="password">密码</label>
+      <input id="password" class="field" password value="{{password}}" bindinput="input" data-field="password" maxlength="128" disabled="{{busy}}" />
+    </block>
+    <block wx:else>
+      <label for="phone">手机号</label>
+      <input id="phone" class="field" type="number" maxlength="11" value="{{phone}}" bindinput="phoneInput" placeholder="11 位手机号" disabled="{{busy}}" />
+      <label for="code">短信验证码</label>
+      <view class="row code-row">
+        <input id="code" class="field" type="number" maxlength="6" value="{{code}}" bindinput="input" data-field="code" placeholder="6 位验证码" disabled="{{busy}}" />
+        <button class="secondary" bindtap="send" disabled="{{busy || seconds > 0 || captcha}}">{{seconds > 0 ? seconds + ' 秒后重发' : '获取验证码'}}</button>
+      </view>
+      <view wx:if="{{captcha}}" class="card">
+        <label for="captcha">输入图中数字后发送短信</label>
+        <view class="row">
+          <image src="{{captcha.image}}" mode="aspectFit" class="captcha-image" aria-label="四位数字验证码" />
+          <button class="link" disabled="{{busy}}" bindtap="refreshCaptcha">换一张</button>
+        </view>
+        <input id="captcha" class="field" type="number" maxlength="4" value="{{answer}}" data-field="answer" bindinput="input" placeholder="4 位数字" disabled="{{busy}}" />
+        <button class="secondary" disabled="{{busy}}" bindtap="send">确认发送短信</button>
+      </view>
+    </block>
+    <view wx:if="{{error}}" class="error">{{error}}</view>
+    <view wx:elif="{{notice}}" class="notice">{{notice}}</view>
+    <button class="primary submit" form-type="submit" loading="{{busy}}" disabled="{{busy}}">登录慢记</button>
+  </form>
+  <button class="link mode" bindtap="switchMode" disabled="{{busy}}">{{passwordMode ? '使用手机号登录' : '使用账号密码登录'}}</button>
+</view>

@@ -4,7 +4,7 @@ import '../styles/prototype-nav.css';
 
 defineProps({ active: { type: String, default: 'map' } });
 const items = [
-  { key: 'map', label: '人生轨迹', href: prototypeHomeUrl() },
+  { key: 'map', label: '访谈', href: prototypeHomeUrl() },
   { key: 'book', label: '传记', href: prototypeBiographyUrl() },
   { key: 'xiaonuan', label: '小暖', href: prototypeInterviewUrl() },
   { key: 'family', label: '家人', href: './preview.html?prototype=1&kind=family' },

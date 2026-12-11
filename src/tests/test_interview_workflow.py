@@ -1115,6 +1115,109 @@ def test_summary_materials_only_include_original_user_words(flow):
     assert "后来呢？" not in encoded
 
 
+def test_voice_photo_upload_and_cold_restore_allow_voice_without_generating_a_reply(flow, interview_client):
+    sid = flow.service.start(1, "voice", topic_id=TOPIC_ID)["session_id"]
+    path = f"/api/interviews/{sid}"
+    flow.service.save_seed_turn(1, sid, "earlier", "我小时候住在河边。", reply="院子是什么样的？")
+    before = interview_client.get(path).json()["messages"]
+    flow.model.reset_mock()
+
+    upload = interview_client.post(path + "/photos", files={"photo": ("yard.png", b"photo", "image/png")})
+    assert upload.status_code == 201
+    media_id = flow.media.upload.return_value
+    saved = upload.json()
+    assert saved["status"] == "voice_photo_saved"
+    assert saved["next_node"] is None and not saved.get("assistant_text")
+    assert saved["media_id"] == media_id
+    expected = {"role": "user", "id": saved["message_id"], "content": "", "image_ids": [media_id]}
+    messages = [*before, expected]
+    persisted = flow.repository.rows[int(sid)]["context"][-1]["data"]["additional_kwargs"]
+    assert persisted["voice_photo_pending"] is True and persisted["media_ids"] == [media_id]
+    flow.model.assert_not_called()
+
+    cold = InterviewService(build_graph(story_repository=flow.story_repository), flow.media, flow.repository,
+                            story_repository=flow.story_repository, memory_inputs=flow.inputs, catalog=flow.catalog)
+    for service in (flow.service, cold):
+        interview_client.app.state.interview = service
+        current = interview_client.get(path).json()
+        assert current["status"] == "voice_photo_saved"
+        assert current["next_node"] is None and not current.get("assistant_text")
+        assert current["media_id"] == media_id and current["message_id"] == saved["message_id"]
+        assert current["messages"] == messages
+        assert interview_client.post(path + "/retry").status_code == 409
+        assert interview_client.get(path).json()["messages"] == messages
+    flow.media.read_voice_frame.return_value = b"voice jpeg"
+    context = cold.seed_voice_context(1, sid, {"resume_kind": "home_return", "resume_request_id": "from-home"})
+    assert context["photo"] == {"message_id": saved["message_id"], "jpeg": b"voice jpeg"}
+    flow.media.read_voice_frame.assert_called_once_with(1, sid, media_id)
+    assert context["opening"] is None
+    assert context["opening_id"] is None
+    assert context["history"] == [{"role": m["role"], "text": m["content"]} for m in before[1:]]
+    flow.media.read.assert_not_called()
+    assert interview_client.get(path).json()["voice_active"] is True
+    cold.finish_voice_photo(1, sid, saved["message_id"], None)
+    cold.release_seed_voice(1, sid)
+    restored = cold.seed_voice_context(1, sid, {"resume_kind": "home_return", "resume_request_id": "from-home"})
+    assert restored["opening"] == "回来啦，我们接着聊。"
+    assert "photo" not in restored
+    cold.release_seed_voice(1, sid)
+    flow.model.assert_not_called()
+
+
+@pytest.mark.parametrize("photo_state", ["pending", "answered", "interrupted"])
+def test_text_mode_after_voice_photo_sends_only_new_text_mode_images(flow, interview_client, photo_state):
+    sid = flow.service.start(1, "voice", topic_id=TOPIC_ID)["session_id"]
+    path = f"/api/interviews/{sid}"
+    flow.model.reset_mock()
+    flow.media.upload.side_effect = [17, 18]
+    voice_photo = {"photo": ("voice.png", b"voice photo", "image/png")}
+    uploaded = interview_client.post(path + "/photos", files=voice_photo)
+    assert uploaded.status_code == 201
+    if photo_state != "pending":
+        flow.service.seed_voice_context(1, sid, {})
+        flow.service.finish_voice_photo(1, sid, uploaded.json()["message_id"],
+                                        "这是什么地方？" if photo_state == "answered" else None)
+        flow.service.release_seed_voice(1, sid)
+    flow.model.assert_not_called()
+    assert interview_client.patch(path + "/mode", json={"resume_mode": "text"}).status_code == 200
+
+    response = interview_client.post(path + "/input", json={"text": "小时候我住在河边。"})
+    assert response.status_code == 200
+    history = convert_to_messages(flow.model.call_args.args[0])
+    assert all(isinstance(message.content, str) for message in history)
+    assert history[-1].content == "小时候我住在河边。"
+    assert "data:image" not in repr(history)
+
+    text_photo = {"photo": ("text.png", b"text photo", "image/png")}
+    sent = interview_client.post(path + "/photos", files=text_photo, data={"text": "这是我们家。"})
+    assert sent.status_code == 201 and sent.json()["status"] == "interview_replied"
+    assert flow.model.call_count == 2
+    history = convert_to_messages(flow.model.call_args.args[0])
+    assert all(isinstance(message.content, str) for message in history[:-1])
+    blocks = history[-1].content
+    assert [block["type"] for block in blocks] == ["text", "image_url"]
+    assert blocks[0]["text"] == "这是我们家。" and blocks[1]["image_url"]["url"].startswith("data:image/png;")
+
+
+def test_voice_photo_save_retry_only_persists_the_original_message(flow, interview_client):
+    sid = flow.service.start(1, "voice", topic_id=TOPIC_ID)["session_id"]
+    path = f"/api/interviews/{sid}"
+    flow.model.reset_mock()
+    flow.repository.save.side_effect = psycopg.OperationalError("offline storage failure")
+    upload = interview_client.post(path + "/photos", files={"photo": ("yard.png", b"photo", "image/png")})
+    assert upload.status_code == 503
+    assert interview_client.get(path).json()["save_pending"] is True
+    flow.repository.save.side_effect = flow.repository._save
+
+    retry = interview_client.post(path + "/retry")
+    assert retry.status_code == 200 and retry.json()["status"] == "voice_photo_saved"
+    current = interview_client.get(path).json()
+    assert current["save_pending"] is False
+    assert [item["image_ids"] for item in current["messages"] if item["role"] == "user"] == [[17]]
+    flow.media.upload.assert_called_once()
+    flow.model.assert_not_called()
+
+
 @pytest.mark.parametrize(("image_format", "filename", "upload_type", "mode"), [
     ("PNG", "family.png", "image/png", "photo"),
     ("HEIF", "IMG_001", "application/octet-stream", "voice"),
@@ -1201,6 +1304,8 @@ def test_interview_photo_survives_writing_and_can_be_displayed(flow, tmp_path, i
             with Image.open(BytesIO(restored_photo.content)) as decoded:
                 decoded.load()
                 assert decoded.format == "JPEG" and decoded.size == (32, 96)
+            with Image.open(BytesIO(media.read_voice_frame(1, session_id, media_id))) as frame:
+                assert frame.format == "JPEG" and frame.size == (32, 96)
         else:
             assert restored_photo.content == photo_bytes
             assert restored_photo.headers["content-type"] == "image/png"

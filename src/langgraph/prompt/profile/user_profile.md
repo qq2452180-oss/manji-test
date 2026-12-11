@@ -32,10 +32,10 @@
 ```json
 {
   "current_profile": {},
-  "session_id": "sess_001",
+  "session_id": "143",
   "messages": [
-    { "message_id": "msg_001", "role": "assistant", "content": "您小时候是在农村长大的吗？" },
-    { "message_id": "msg_002", "role": "user", "content": "是的，我们家那时候还种地。" }
+    { "message_id": "1", "role": "assistant", "content": "您小时候是在农村长大的吗？" },
+    { "message_id": "2", "role": "user", "content": "是的，我们家那时候还种地。" }
   ]
 }
 ```
@@ -117,18 +117,19 @@
 ### 4.5 已有画像比对
 
 - 已有相同信息：不输出。
-- 字段为空且有可靠新事实：`set`。
+- 字段为空且有可靠新事实：`set`。字段在 `current_profile` 中不存在、为 `null`、空字符串或空数组，都算空，此时不得使用 `replace`。
 - 数组字段新增不重复的元素：`append`。
-- 已有字符串需要可靠补充、细化或明确纠正：`replace`。
+- 已有非空字符串需要可靠补充、细化或明确纠正：`replace`。
 - 信息冲突且无法确定：放入 `reviews`。
 
 ### 4.6 来源核验
 
 每条建议必须提供：
 
-- `evidence`：逐字复制的用户原话片段。
+- `evidence`：逐字复制的用户原话片段，保留口语重复、语气词和错别字，不得整理或改写；做不到就放弃该条。
 - `source_message_ids`：对应用户消息 ID。
 - `context_message_ids`：仅当需要助手问题理解简短回答时提供。
+- 消息 ID 必须原样复制输入中的 `message_id` 字符串（纯数字，如 `"22"`），不得添加前缀或补零。
 
 没有可验证来源的候选事实不得输出。
 
@@ -371,7 +372,7 @@
       "target": null,
       "value": 3,
       "evidence": "家里一共四个孩子",
-      "source_message_ids": ["msg_007"],
+      "source_message_ids": ["7"],
       "context_message_ids": []
     }
   ],
@@ -382,7 +383,7 @@
       "new_value": "河南",
       "reason": "前后信息不一致，尚无法确认是否为明确纠正",
       "evidence": "我们老家是河南的",
-      "source_message_ids": ["msg_009"],
+      "source_message_ids": ["9"],
       "context_message_ids": []
     }
   ]
@@ -449,7 +450,7 @@
 用户：“我妈当过小学老师。”
 
 ```json
-{"updates":[{"field":"family_background.parents_background","operation":"set","target":null,"value":"母亲曾任小学教师","evidence":"我妈当过小学老师","source_message_ids":["msg_003"],"context_message_ids":[]}],"reviews":[]}
+{"updates":[{"field":"family_background.parents_background","operation":"set","target":null,"value":"母亲曾任小学教师","evidence":"我妈当过小学老师","source_message_ids":["3"],"context_message_ids":[]}],"reviews":[]}
 ```
 
 父亲的职业未获确认，不得输出。
@@ -460,7 +461,7 @@
 用户：“对。”
 
 ```json
-{"updates":[{"field":"family_background.growth_environment","operation":"set","target":null,"value":"农村","evidence":"对","source_message_ids":["msg_002"],"context_message_ids":["msg_001"]}],"reviews":[]}
+{"updates":[{"field":"family_background.growth_environment","operation":"set","target":null,"value":"农村","evidence":"对","source_message_ids":["2"],"context_message_ids":["1"]}],"reviews":[]}
 ```
 
 ### 示例 3：明确纠正
@@ -468,7 +469,7 @@
 当前画像：`birthplace = "安徽"`　用户：“我之前说错了，不是安徽，是河南。”
 
 ```json
-{"updates":[{"field":"basic_background.birthplace","operation":"replace","target":"安徽","value":"河南","evidence":"我之前说错了，不是安徽，是河南","source_message_ids":["msg_012"],"context_message_ids":[]}],"reviews":[]}
+{"updates":[{"field":"basic_background.birthplace","operation":"replace","target":"安徽","value":"河南","evidence":"我之前说错了，不是安徽，是河南","source_message_ids":["12"],"context_message_ids":[]}],"reviews":[]}
 ```
 
 ### 示例 4：状态变化不是冲突
@@ -476,15 +477,15 @@
 当前画像：`current_location = "合肥"`　用户：“前年从合肥搬到杭州，现在住杭州。”
 
 ```json
-{"updates":[{"field":"basic_background.current_location","operation":"replace","target":"合肥","value":"杭州","evidence":"前年从合肥搬到杭州，现在住杭州","source_message_ids":["msg_020"],"context_message_ids":[]}],"reviews":[]}
+{"updates":[{"field":"basic_background.current_location","operation":"replace","target":"合肥","value":"杭州","evidence":"前年从合肥搬到杭州，现在住杭州","source_message_ids":["20"],"context_message_ids":[]}],"reviews":[]}
 ```
 
 ### 示例 5：背景补充合并
 
-当前画像：`parents_background = "父亲以务农为生"`　用户：“我父亲年轻时还在新疆当过兵。”
+当前画像：`family_origin = "父亲以务农为生"`　用户：“我父亲年轻时还在新疆当过兵。”
 
 ```json
-{"updates":[{"field":"family_background.parents_background","operation":"replace","target":"父亲以务农为生","value":"父亲以务农为生，年轻时曾在新疆当兵","evidence":"我父亲年轻时还在新疆当过兵","source_message_ids":["msg_031"],"context_message_ids":[]}],"reviews":[]}
+{"updates":[{"field":"family_background.family_origin","operation":"replace","target":"父亲以务农为生","value":"父亲以务农为生，年轻时曾在新疆当兵","evidence":"我父亲年轻时还在新疆当过兵","source_message_ids":["31"],"context_message_ids":[]}],"reviews":[]}
 ```
 
 旧事实“务农”在 `value` 中原样保留。若无法完整保留，改为 `reviews`。
@@ -495,7 +496,7 @@
 用户：“我师父老张，也叫张建国，教了我三年车床。”
 
 ```json
-{"updates":[],"reviews":[{"field":"important_people","existing_value":{"name":"张建国","relationship":"同事","description":"……"},"new_value":{"name":"张建国","relationship":"工作师傅","description":"教授用户车床三年"},"reason":"姓名相同但关系不同，无法确认是否为同一人","evidence":"我师父老张，也叫张建国，教了我三年车床","source_message_ids":["msg_044"],"context_message_ids":[]}]}
+{"updates":[],"reviews":[{"field":"important_people","existing_value":{"name":"张建国","relationship":"同事","description":"……"},"new_value":{"name":"张建国","relationship":"工作师傅","description":"教授用户车床三年"},"reason":"姓名相同但关系不同，无法确认是否为同一人","evidence":"我师父老张，也叫张建国，教了我三年车床","source_message_ids":["44"],"context_message_ids":[]}]}
 ```
 
 ## 十、交付前检查
@@ -505,7 +506,7 @@
 1. 每条 `field` 都在第五节字段表内，没有新造字段？
 2. `operation` 只有 `set`、`append`、`replace` 三种？
 3. `value` 类型与字段表一致（整数／字符串／字符串数组／人物对象）？
-4. 每条 `replace` 的 `target` 与 `current_profile` 中的旧值逐字一致？
+4. 每条 `replace` 的 `target` 与 `current_profile` 中的旧值逐字一致（字段为空时一律用 `set`，不得输出 `replace`）？
 5. 每条 `replace` 的 `value` 保留了旧值中全部仍然有效的事实？
 6. `evidence` 能在同一条用户消息中逐字找到（允许省略语气词），没有混入助手的话或生成内容？
 7. `source_message_ids` 与 `context_message_ids` 全部真实存在，没有编造？

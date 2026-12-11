@@ -10,6 +10,12 @@ def biography_reply(messages, **_kwargs):
     body = "\n\n".join(part for part in (
         supplied["existing_biography"], supplied["story"]["body"],
     ) if part)
+    saved_lines = set(body.splitlines())
+    for photo in supplied.get("photos", []):
+        marker = f"[[photo:{photo['media_id']}]]"
+        if marker not in saved_lines:
+            body += "\n\n" + marker
+            saved_lines.add(marker)
     return json.dumps({"body": body}, ensure_ascii=False)
 
 

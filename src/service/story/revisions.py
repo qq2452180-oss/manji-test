@@ -25,7 +25,7 @@ def story_snapshot(story):
 
 class StoryRevisionRepository:
     def start_supplement(self, user_id, story_id, topic_id, resume_mode=None):
-        """同一事务建立补充会话与快照；重复点击复用唯一的活动会话。"""
+        """校验故事归属，返回补充记录和原访谈保存的话题快照。"""
         with self._connect() as connection:
             story = connection.execute(
                 'SELECT *, id AS story_id FROM story WHERE id = %s AND user_id = %s '
@@ -38,14 +38,14 @@ class StoryRevisionRepository:
                 (story['source_session_id'], user_id),
             ).fetchone()
             topic = selected_topic_from_context(source['context']) if source else None
-            if topic is None or topic.get('id') != topic_id:
+            if topic is None or topic['id'] != topic_id or topic.get('chapter_id') != story['chapter_id']:
                 raise ValueError('故事与所选话题不匹配，请从原故事重新打开')
             active = connection.execute(
                 "SELECT * FROM story_revisions WHERE story_id = %s AND user_id = %s AND status <> 'completed'",
                 (story_id, user_id),
             ).fetchone()
             if active:
-                return active, False
+                return active, topic
             if not (story['profile_processed'] and story['life_event_processed'] and (story['summary'] or '').strip()):
                 raise ValueError('原故事尚有整理步骤未完成，请先继续整理')
             session = connection.execute(
@@ -59,7 +59,7 @@ class StoryRevisionRepository:
                 (user_id, story_id, str(session['id']), story['version'], Jsonb(snapshot),
                  Jsonb(snapshot), Jsonb(story['photo_layout'])),
             ).fetchone()
-            return revision, True
+            return revision, topic
 
     def get_revision_by_session(self, user_id, source_session_id):
         with self._connect() as connection:
