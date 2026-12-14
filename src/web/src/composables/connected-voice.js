@@ -8,9 +8,13 @@ export function useConnectedVoice({ onSessionChange = async () => {}, onError = 
   const subtitles = createCallSubtitles({ onChange: value => { caption.value = value; } });
   let active, disposed = false;
 
-  function resetMedia() {
+  function setAgentState(state) {
     level.value = 0;
-    agentState.value = 0;
+    agentState.value = state;
+  }
+
+  function resetMedia() {
+    setAgentState(0);
     subtitles.reset();
   }
 
@@ -41,16 +45,16 @@ export function useConnectedVoice({ onSessionChange = async () => {}, onError = 
     switch (event.type) {
       case 'ready':
       case 'listening':
-        agentState.value = 1;
+        setAgentState(1);
         break;
       case 'speaking':
-        agentState.value = 3;
+        setAgentState(3);
         break;
       case 'interrupt':
         subtitles.clear({ roundId: call.captionRound });
         call.captionRound = null;
         call.nextRound = true;
-        agentState.value = 1;
+        setAgentState(1);
         break;
       case 'caption':
         if (event.role === 'user') call.nextRound = true;
@@ -86,7 +90,9 @@ export function useConnectedVoice({ onSessionChange = async () => {}, onError = 
     if (active) return active;
     const call = { owner: null, round: 1, nextRound: false, seenRounds: new Set(), refresh: Promise.resolve() };
     call.transport = createSeedVoice({
-      onAudioLevel: value => { if (current(call) && !settling.value) level.value = value; },
+      onAudioLevel: (microphone, playback) => {
+        if (current(call) && !settling.value) level.value = agentState.value === 3 ? playback : microphone;
+      },
       onError: error => fail(call, error),
       onEvent: event => receive(call, event),
     });

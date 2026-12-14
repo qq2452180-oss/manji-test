@@ -22,9 +22,27 @@ describe('connected interview private photos', () => {
     await flushPromises();
     expect(getInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', '9');
     expect(wrapper.get('img').attributes()).toMatchObject({ src: 'blob:private-photo', alt: '回忆照片 2' });
+    expect(wrapper.find('button').exists()).toBe(false);
     expect(wrapper.html()).not.toContain('/api/');
     wrapper.unmount();
     expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:private-photo');
+  });
+
+  it.each(['inRing', 'zoomable'])('reuses the private image when enlarged with %s', async mode => {
+    const wrapper = mountPhoto({ [mode]: true }); await flushPromises();
+    const thumb = wrapper.get('.photo-thumb');
+    expect(thumb.find('svg').exists()).toBe(mode === 'inRing');
+    await thumb.trigger('click');
+    const dialog = wrapper.get('dialog');
+    expect(dialog.element.open).toBe(true);
+    expect(dialog.get('img').attributes('src')).toBe('blob:private-photo');
+    await dialog.get('button').trigger('click');
+    expect(dialog.element.open).toBe(false);
+    expect(getInterviewPhoto).toHaveBeenCalledTimes(1);
+    await thumb.trigger('click');
+    setAuthToken('different-owner'); await flushPromises();
+    expect(wrapper.find('dialog').exists()).toBe(false);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:private-photo');
   });
 
   it('offers a bounded retry after reading the image fails', async () => {

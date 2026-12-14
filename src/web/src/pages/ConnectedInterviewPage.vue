@@ -10,6 +10,9 @@ import VoiceRing from '../components/VoiceRing.vue';
 import PageBack from '../components/PageBack.vue';
 import ConnectedInterviewPhoto from '../components/ConnectedInterviewPhoto.vue';
 import SelectedInterviewPhoto from '../components/SelectedInterviewPhoto.vue';
+import PhotoInterviewStart from '../components/PhotoInterviewStart.vue';
+import PhotoProgress from '../components/PhotoProgress.vue';
+import InterviewChoice from '../components/InterviewChoice.vue';
 import '../styles/prototype-interview.css';
 import '../styles/connected-call.css';
 import '../styles/connected-text.css';
@@ -23,8 +26,6 @@ const entryModes = [
   { mode: 'voice', label: '语音讲述', interviewLabel: '语音访谈' },
   { mode: 'text', label: '文字讲述', interviewLabel: '文字访谈' },
 ];
-const availableEntryModes = computed(() => entryChosen.value
-  ? entryModes.filter(entry => entry.mode === (textMode.value ? 'text' : 'voice')) : entryModes);
 const identifier = name => params.getAll(name).length === 1 && /^[1-9]\d*$/.test(params.get(name) || '')
   && Number.isSafeInteger(Number(params.get(name))) ? params.get(name) : '';
 const sessionId = ref(identifier('session_id'));
@@ -32,11 +33,13 @@ const topicId = ref(identifier('topic_id'));
 const chapterId = identifier('chapter_id');
 const targetStoryId = ref(identifier('story_id')), targetStoryTitle = ref('');
 const openedFromStory = Boolean(targetStoryId.value);
+const openedFromChapter = Boolean(chapterId && topicId.value && !openedFromStory);
 const topic = ref(null), chapterTitle = ref(''), messages = ref([]), status = ref('');
 const sessionLoaded = ref(false), nextNode = ref(null);
 const draft = ref(''), error = ref(''), loading = ref(true), busy = ref(false), paused = ref(true);
 const photoInput = ref(null), selectedPhoto = ref(null), photoPreview = ref('');
 const checkingPhoto = ref(false), photoError = ref('');
+const photoProgress = ref('');
 const textMessages = ref(null), followLatest = ref(true), textViewportHeight = ref(0);
 let photoPickerContext = null, photoSelection = 0, textResizeObserver;
 const callSummary = ref(null), endCallButton = ref(null), endingCall = ref(false), callSummaryError = ref('');
@@ -48,8 +51,7 @@ const isGlobal = computed(() => interviewScope.value === 'global');
 const entryPreview = computed(() => !sessionId.value && !topicId.value && !targetStoryId.value && Boolean(chapterId));
 const title = computed(() => topic.value?.title || (isGlobal.value ? '和小暖聊聊'
   : entryPreview.value ? chapterTitle.value || '章节访谈' : '讲述'));
-const entryDescription = computed(() => topic.value?.description?.trim()
-  || (entryPreview.value ? '和小暖聊聊这一章，慢慢回忆这段生活。' : '和小暖聊聊这段回忆，也可以用文字慢慢写下。'));
+const entryDescription = computed(() => topic.value?.description?.trim() || '和小暖聊聊这段回忆，也可以用文字慢慢写下。');
 const home = computed(() => homeUrl(topic.value?.chapter_id || chapterId || undefined));
 const back = computed(() => targetStoryId.value ? storyUrl(targetStoryId.value) : home.value);
 const backLabel = computed(() => targetStoryId.value ? '返回故事' : '返回访谈首页');
@@ -97,8 +99,26 @@ const pausedPhotoId = computed(() => pausedCall.value && !savePending.value && s
   ? messages.value.at(-1)?.image_ids?.[0] : null);
 const inputReady = computed(() => sessionId.value && !busy.value && !loading.value && !authChanged.value && !invalid.value
   && !finished.value && !legacyReadOnly.value && !pendingReply.value && !savePending.value && !needsRefresh.value);
+const canAppendChapterPhoto = computed(() => topic.value && !targetStoryId.value
+  && ['awaiting_first_input', 'interview_replied', 'interview_interrupted'].includes(status.value));
+const photoEntry = computed(() => !entryChosen.value && !entryPreview.value
+  && (!sessionId.value || status.value === 'awaiting_photo' || canAppendChapterPhoto.value));
+const availableEntryModes = computed(() => {
+  if (photoEntry.value) return [...entryModes, { mode: 'photo', label: '上传照片讲述' }];
+  if (!entryChosen.value) return entryModes;
+  return entryModes.filter(entry => entry.mode === (textMode.value ? 'text' : 'voice'));
+});
+const previewingPhoto = computed(() => !entryChosen.value && !!selectedPhoto.value);
+const photoBusy = computed(() => loading.value || busy.value || checkingPhoto.value || voiceSettling.value);
 const canChoosePhoto = computed(() => inputReady.value && ((showTextChat.value && !paused.value)
   || (pausedCall.value && !voiceSettling.value && !pausedPhotoId.value)));
+// 从照片入口续讲时，保留本次选的照片；普通通话暂停加图仍沿用原来的显示方式。
+const photoCall = ref(false);
+const callPhotoId = computed(() => {
+  const first = messages.value[0];
+  if (!photoCall.value && !(first?.role === 'user' && first.image_ids?.length)) return pausedPhotoId.value;
+  return messages.value.findLast(message => message.image_ids?.length)?.image_ids[0];
+});
 const canSend = computed(() => !checkingPhoto.value && (showVoice.value ? canChoosePhoto.value && !!selectedPhoto.value
   : inputReady.value && !paused.value && (draft.value.trim() || selectedPhoto.value)));
 const needsCallRecovery = computed(() => pendingReply.value || savePending.value || needsRefresh.value);
@@ -120,9 +140,15 @@ const pausedPhotoReply = computed(() => {
 const ringState = computed(() => voicePhase.value === 'connected'
   ? agentState.value === 3 ? 'speaking' : agentState.value === 2 ? 'thinking' : 'listening'
   : connectingCall.value || voicePhase.value === 'connecting' ? 'connecting' : 'paused');
-const callStatus = computed(() => voiceSettling.value ? '保存中'
-  : voicePhase.value === 'connected' ? '通话中'
-  : connectingCall.value || voicePhase.value === 'connecting' ? '连接中' : '已暂停');
+const callStatus = computed(() => {
+  if (voiceSettling.value) return '保存中';
+  if (voicePhase.value === 'connected') {
+    if (agentState.value === 3) return '正在说话';
+    if (agentState.value === 1) return '在听您讲';
+    return '通话中';
+  }
+  return connectingCall.value || voicePhase.value === 'connecting' ? '连接中' : '已暂停';
+});
 let readVersion = 0;
 
 function clearPhoto() {
@@ -131,7 +157,7 @@ function clearPhoto() {
   photoPreview.value = ''; selectedPhoto.value = null;
 }
 function choosePhoto() {
-  if (!canChoosePhoto.value) return;
+  if (!photoEntry.value && !canChoosePhoto.value) return;
   photoPickerContext = { owner, sessionId: sessionId.value };
   photoInput.value?.click();
 }
@@ -144,7 +170,7 @@ async function selectPhoto(event) {
   const selection = ++photoSelection;
   const stillSelected = () => selection === photoSelection && alive && !authChanged.value
     && context.owner === owner && owner === getAuthToken() && context.sessionId === sessionId.value
-    && (showTextChat.value || (pausedCall.value && !pausedPhotoId.value));
+    && (photoEntry.value || showTextChat.value || (pausedCall.value && !pausedPhotoId.value));
   checkingPhoto.value = true; photoError.value = '';
   try {
     const type = await validateInterviewPhoto(file);
@@ -163,6 +189,11 @@ function removePhoto() {
   if (busy.value || needsRefresh.value || savePending.value || pendingReply.value) return;
   clearPhoto();
   if (pendingInput?.photo) { pendingInput = null; saveDraft(); }
+}
+function cancelPhotoStart() {
+  removePhoto();
+  if (!canAppendChapterPhoto.value) draft.value = '';
+  error.value = '';
 }
 function updateTextViewport() {
   const viewport = window.visualViewport;
@@ -242,6 +273,14 @@ function acceptSession(value) {
       && !pendingInput.ids.includes(String(message.id)) && message.content === pendingInput.text
       && (!pendingInput.photo || message.image_ids?.length));
     if (saved && (!pendingInput.photo || !savePending.value)) {
+      // 以保存后的会话为准，上传回执丢失时也能恢复同一轮讲述。
+      if (pendingInput.firstMode) {
+        selectInteraction(pendingInput.firstMode);
+        entryChosen.value = true;
+        photoCall.value = !textMode.value;
+        voiceStarted.value = !textMode.value;
+        paused.value = !textMode.value;
+      }
       if (draft.value.trim() === pendingInput.text) draft.value = '';
       if (pendingInput.photo) {
         clearPhoto();
@@ -289,7 +328,7 @@ async function exclusive(action) {
   }
   finally {
     if (alive) {
-      busy.value = false; loading.value = false;
+      busy.value = false; loading.value = false; photoProgress.value = '';
       if (!current(version) && pageVisible.value && !authChanged.value) {
         if (sessionId.value) needsRefresh.value = true;
         else void load();
@@ -362,50 +401,67 @@ function begin(mode) {
   if (entryChosen.value && ['text', 'voice'].includes(mode) && mode !== (textMode.value ? 'text' : 'voice')) return;
   return exclusive(async version => {
     error.value = '';
-    if (mode === 'voice' || mode === 'text') { entryChosen.value = true; selectInteraction(mode); }
-    const speaking = !textMode.value;
+    const fromPhoto = previewingPhoto.value;
+    const appendPhoto = fromPhoto && canAppendChapterPhoto.value;
+    if (!fromPhoto && mode) { entryChosen.value = true; selectInteraction(mode); }
+    const speaking = fromPhoto ? mode === 'voice' : !textMode.value;
     if (!sessionId.value && !isGlobal.value && (!topicId.value || !topic.value)) {
       error.value = '请先到「访谈」选择一个话题。';
       return;
     }
+    if (fromPhoto) photoProgress.value = speaking ? '正在准备通话' : '正在与小暖分享这段回忆';
     try {
       if (speaking) {
         connectingCall.value = true;
-        voiceStarted.value = true;
+        voiceStarted.value = !fromPhoto;
         // Request permission in the click handler, before identity/model requests.
         await voice.prepareMicrophone();
         if (!current(version)) return;
       }
       await identify();
       if (!current(version)) return;
-      if (sessionId.value) {
-        const value = await sync(version);
-        if (!current(version) || needsRefresh.value || legacyReadOnly.value || pendingReply.value || savePending.value || finished.value) return;
-        if (speaking || value.resume_mode !== 'text') {
-          await workflow.updateInterviewMode(sessionId.value, speaking ? 'voice' : 'text');
-          if (!current(version)) return;
-        }
-        if (!speaking) { resumeKind = null; resumeRequestId = null; }
-        paused.value = speaking ? !(await connectVoice()) : false;
-        return;
-      }
-      const result = await workflow.startInterview(topicId.value || undefined, {
-        resumeMode: speaking ? 'voice' : 'text',
+      const resumeMode = speaking ? 'voice' : 'text';
+      const resuming = !!sessionId.value;
+      const result = resuming ? await sync(version) : await workflow.startInterview(topicId.value || undefined, {
+        resumeMode,
+        ...(fromPhoto ? { entrySource: 'photo' } : {}),
         ...(targetStoryId.value ? { targetStoryId: targetStoryId.value } : {}),
       });
-      // Keep the newly allocated ID on this page even if it was hidden while
-      // the opening was generated. Never allocate another session on resume.
-      if (!alive || authChanged.value || owner !== getAuthToken()) return;
-      rememberSession(result.session_id);
-      needsRefresh.value = true;
-      if (!current(version)) return;
-      await sync(version);
-      if (current(version)) paused.value = speaking ? !(await connectVoice()) : false;
+      if (!resuming) {
+        // 即使切到后台也要记住会话编号，回来后继续使用同一个会话。
+        if (!alive || authChanged.value || owner !== getAuthToken()) return;
+        rememberSession(result.session_id);
+        needsRefresh.value = true;
+        if (!current(version)) return;
+        if (fromPhoto && result.status === 'awaiting_photo') {
+          status.value = result.status;
+          needsRefresh.value = false;
+        } else await sync(version);
+      }
+      if (!current(version) || needsCallRecovery.value || legacyReadOnly.value || finished.value) return;
+      // 仅从已有话题进入时允许追加。首图已经保存时，不能把重试当成新照片。
+      if (fromPhoto && !selectedPhoto.value) return;
+      if (fromPhoto && (appendPhoto ? !canAppendChapterPhoto.value : status.value !== 'awaiting_photo')) {
+        clearPhoto();
+        error.value = '这段讲述已经开始，请继续原来的讲述。';
+        return;
+      }
+      if (resuming && ((!fromPhoto && speaking) || result.resume_mode !== resumeMode)) {
+        await workflow.updateInterviewMode(sessionId.value, resumeMode);
+        if (!current(version)) return;
+      }
+      if (fromPhoto) {
+        await submitInput(version, speaking ? '' : draft.value.trim(), mode);
+        // 先确认图片已保存，再接通 Seed。文字回复已经由上传接口生成。
+        if (!speaking || !current(version) || status.value !== 'voice_photo_saved' || pendingInput || needsRefresh.value) return;
+      }
+      if (fromPhoto || !speaking) { resumeKind = null; resumeRequestId = null; }
+      paused.value = speaking ? !(await connectVoice()) : false;
     } catch (cause) {
       if (alive && !authChanged.value && owner === getAuthToken() && cause.sessionId) {
         rememberSession(cause.sessionId);
-        status.value = 'reply_pending';
-        needsRefresh.value = false;
+        if (!fromPhoto) status.value = 'reply_pending';
+        needsRefresh.value = fromPhoto;
       }
       throw cause;
     } finally {
@@ -466,43 +522,45 @@ function retry() {
 }
 function send() {
   if (!canSend.value) return;
-  return exclusive(async version => {
-    error.value = '';
-    const text = showVoice.value ? '' : draft.value.trim();
-    const photo = selectedPhoto.value;
-    photoError.value = '';
-    followLatest.value = true;
-    pendingInput = { text, ids: messages.value.map(message => String(message.id)), ...(photo ? { photo: true } : {}) };
-    saveDraft();
-    let submissionError;
-    try {
-      if (photo) await workflow.uploadInterviewPhoto(sessionId.value, photo, text);
-      else await workflow.submitText(sessionId.value, text);
+  return exclusive(version => submitInput(version, showVoice.value ? '' : draft.value.trim()));
+}
+async function submitInput(version, text, firstMode) {
+  error.value = '';
+  const photo = selectedPhoto.value;
+  if (photo && firstMode !== 'text') photoProgress.value = showVoice.value ? '正在保存照片' : '正在与小暖分享这张照片';
+  photoError.value = '';
+  followLatest.value = true;
+  pendingInput = { text, ids: messages.value.map(message => String(message.id)), ...(photo ? { photo: true } : {}), firstMode };
+  saveDraft();
+  let submissionError;
+  try {
+    if (photo && status.value === 'awaiting_photo') await workflow.uploadInterviewPhoto(sessionId.value, photo, text, { firstTurn: true });
+    else if (photo) await workflow.uploadInterviewPhoto(sessionId.value, photo, text);
+    else await workflow.submitText(sessionId.value, text);
+  }
+  catch (cause) { submissionError = cause; authRequired.value = cause.status === 401; }
+  if (!current(version)) { if (alive) needsRefresh.value = true; return; }
+  // A failed response can still have saved the input. Read before offering
+  // another send, and use /retry when the saved turn needs an AI reply.
+  needsRefresh.value = true;
+  try { await sync(version); }
+  catch (cause) {
+    if (current(version)) {
+      authRequired.value = authRequired.value || cause.status === 401;
+      error.value = authRequired.value ? (photo ? '登录状态已失效，请重新登录后核对图片。' : '登录状态已失效，文字已保留。')
+        : photo ? '暂时无法确认图片是否已发送，请先重新读取记录。' : '暂时无法确认保存结果，文字已保留，请先重新读取记录。';
     }
-    catch (cause) { submissionError = cause; authRequired.value = cause.status === 401; }
-    if (!current(version)) { if (alive) needsRefresh.value = true; return; }
-    // A failed response can still have saved the input. Read before offering
-    // another send, and use /retry when the saved turn needs an AI reply.
-    needsRefresh.value = true;
-    try { await sync(version); }
-    catch (cause) {
-      if (current(version)) {
-        authRequired.value = authRequired.value || cause.status === 401;
-        error.value = authRequired.value ? (photo ? '登录状态已失效，请重新登录后核对图片。' : '登录状态已失效，文字已保留。')
-          : photo ? '暂时无法确认图片是否已发送，请先重新读取记录。' : '暂时无法确认保存结果，文字已保留，请先重新读取记录。';
-      }
-      return;
+    return;
+  }
+  if (!current(version)) return;
+  if (submissionError || pendingInput) {
+    error.value = pendingReply.value ? `${photo ? '图片' : '文字'}已收到，回复尚未完成，请重试回复。`
+      : pendingInput ? photo ? (submissionError?.message || '尚未确认图片已保存，请核对记录后再发送。') : '尚未确认这段文字已保存，请核对记录后再发送。' : '';
+    if (pendingReply.value && !pendingInput && submissionError?.code === 'MODEL_ACCOUNT_UNAVAILABLE') {
+      error.value = `${photo ? '图片' : '文字'}已收到并保存。${submissionError.message}`;
     }
-    if (!current(version)) return;
-    if (submissionError || pendingInput) {
-      error.value = pendingReply.value ? `${photo ? '图片' : '文字'}已收到，回复尚未完成，请重试回复。`
-        : pendingInput ? photo ? (submissionError?.message || '尚未确认图片已保存，请核对记录后再发送。') : '尚未确认这段文字已保存，请核对记录后再发送。' : '';
-      if (pendingReply.value && !pendingInput && submissionError?.code === 'MODEL_ACCOUNT_UNAVAILABLE') {
-        error.value = `${photo ? '图片' : '文字'}已收到并保存。${submissionError.message}`;
-      }
-    }
-    saveDraft();
-  });
+  }
+  saveDraft();
 }
 function returnToAcceptedFinish() {
   if (!acceptedFinish || !alive || !pageVisible.value || authChanged.value
@@ -681,57 +739,76 @@ onBeforeUnmount(() => {
 <template>
   <main class="prototype-interview" :class="{ 'is-call-screen': showVoice, 'is-text-screen': showTextChat, 'is-text-compact': showTextChat && textViewportHeight < 520 }"
     :style="showTextChat && textViewportHeight ? { '--connected-text-height': `${textViewportHeight}px` } : undefined" data-testid="connected-interview-page">
-    <header class="prototype-interview-header">
-      <PageBack class="prototype-interview-back" :href="back" @click="pause({ unload: true })">{{ backLabel }}</PageBack>
-      <span v-if="!showVoice && !showEntryChoice && !isGlobal" class="prototype-interview-label">{{ targetStoryId ? '补充故事' : entryPreview ? '章节访谈' : textMode ? '文字讲述' : '语音讲述' }}</span>
+    <header v-if="!previewingPhoto" class="prototype-interview-header">
+      <PageBack class="prototype-interview-back" :href="back" :aria-label="backLabel" @click="pause({ unload: true })">{{ showTextChat ? '返回' : backLabel }}</PageBack>
+      <template v-if="showTextChat">
+        <h1>{{ title }}</h1>
+        <button type="button" class="connected-text-finish" :disabled="!canFinish" data-testid="finish-interview" @click="finish">结束并整理</button>
+      </template>
+      <span v-else-if="!showVoice && !showEntryChoice && !isGlobal" class="prototype-interview-label">{{ targetStoryId ? '补充故事' : entryPreview ? '章节访谈' : textMode ? '文字讲述' : '语音讲述' }}</span>
     </header>
     <section v-if="invalid || authChanged" class="prototype-interview-unavailable">
       <h1>{{ authChanged ? '请重新打开这段讲述' : '这个访谈入口暂时无法打开' }}</h1>
       <p v-if="error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p><a :href="back">{{ backLabel }}</a>
     </section>
     <template v-else-if="pageVisible">
-      <section v-if="showEntryChoice" class="connected-interview-choice" :aria-label="entryPreview ? '章节访谈暂未开放' : '选择讲述方式'" :aria-busy="loading || busy" data-testid="interview-entry-choice">
-        <div class="connected-interview-choice-copy">
+      <section v-if="previewingPhoto || status === 'awaiting_photo'" class="photo-interview" aria-label="从照片开始讲述">
+        <template v-if="!selectedPhoto">
+          <p class="prototype-topic-note-hint">这段讲述还没收到照片，请重新选择。</p>
+          <div class="connected-interview-entry-actions">
+            <InterviewChoice mode="photo" data-testid="start-photo-interview" :disabled="photoBusy || needsCallRecovery" @click="choosePhoto">上传照片讲述</InterviewChoice>
+          </div>
+        </template>
+        <PhotoInterviewStart v-else v-model="draft" :preview-url="photoPreview" :progress="photoProgress" :disabled="photoBusy || needsCallRecovery"
+          @choose="choosePhoto" @cancel="cancelPhotoStart" @write="error = ''" @start="begin" />
+        <PhotoProgress v-if="checkingPhoto">正在读取照片</PhotoProgress>
+        <p v-if="photoError || error" class="prototype-interview-error" role="alert">{{ photoError || error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
+        <button v-if="needsCallRecovery" type="button" class="prototype-interview-action" :disabled="busy"
+          @click="needsRefresh ? refresh() : retry()">{{ callRetryLabel }}</button>
+      </section>
+      <section v-else-if="showEntryChoice" :class="openedFromChapter ? 'prototype-interview-topic' : 'connected-interview-choice'"
+        :aria-label="entryPreview ? '章节访谈暂未开放' : '选择讲述方式'" :aria-busy="loading || busy" data-testid="interview-entry-choice">
+        <h1 v-if="openedFromChapter" class="chapter-entry-title">直接和小暖讲述您的经历</h1>
+        <div v-else class="connected-interview-choice-copy">
           <template v-if="openedFromStory">
             <h1>{{ targetStoryTitle ? `补充《${targetStoryTitle}》` : '继续补充' }}</h1>
             <p>选一种方式继续讲，整理后会更新这篇故事。</p>
           </template>
           <template v-else>
             <h1>{{ title }}</h1>
-            <p>{{ entryDescription }}</p>
+            <p v-if="!entryPreview">{{ entryDescription }}</p>
           </template>
         </div>
-        <div class="connected-interview-choice-buttons">
-          <button v-for="entry in entryModes" :key="entry.mode" class="connected-interview-choice-button" :class="{ 'is-text-entry': entry.mode === 'text' }" type="button"
-            :disabled="entryPreview || loading || busy || voiceSettling || (openedFromStory && !topic)" :data-testid="`start-${entry.mode}-interview`" @click="begin(entry.mode)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <template v-if="entry.mode === 'voice'"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 10v1a6 6 0 0 0 12 0v-1M12 17v4M9 21h6"/></template>
-              <template v-else><path d="M5 4h14a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-6 4V5a1 1 0 0 1 1-1Z"/><path d="M8 8h8M8 12h5"/></template>
-            </svg>
-            <span>{{ openedFromStory ? entry.label : entry.interviewLabel }}</span>
-          </button>
+        <div class="connected-interview-entry-actions">
+          <InterviewChoice v-for="entry in availableEntryModes" :key="entry.mode" :mode="entry.mode"
+            :disabled="entryPreview || photoBusy || ((openedFromStory || entry.mode === 'photo') && !topic)"
+            :data-testid="`start-${entry.mode}-interview`" @click="entry.mode === 'photo' ? choosePhoto() : begin(entry.mode)">
+            {{ openedFromStory || openedFromChapter || photoEntry ? entry.label : entry.interviewLabel }}
+          </InterviewChoice>
         </div>
+        <p v-if="photoError" class="prototype-interview-error" role="alert">{{ photoError }}</p>
         <div v-if="error" class="connected-interview-choice-error">
           <p class="prototype-interview-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
           <button v-if="openedFromStory || !sessionId" class="prototype-interview-secondary" type="button" :disabled="busy" @click="load">{{ openedFromStory ? '重新读取故事' : topicId ? '重新读取话题' : '重新读取章节' }}</button>
         </div>
       </section>
       <template v-else-if="showTextChat">
-        <section class="connected-text-topic">
-          <h1>{{ title }}</h1>
-          <p v-if="targetStoryId" class="connected-text-target" data-testid="supplement-target">补充《{{ targetStoryTitle || title }}》，整理后会更新这篇故事。</p>
-        </section>
+        <p v-if="targetStoryId" class="connected-text-target" data-testid="supplement-target">补充《{{ targetStoryTitle || title }}》，整理后会更新这篇故事。</p>
         <section ref="textMessages" class="connected-text-messages" aria-label="与小暖的对话" @scroll="trackTextScroll" @load.capture="scrollTextToLatest()">
           <p v-if="loading" class="connected-text-status" role="status">正在读取讲述…</p>
-          <article v-for="message in messages" :key="message.id" class="connected-text-message" :class="message.role === 'user' ? 'is-user' : 'is-assistant'" data-testid="message">
-            <p class="connected-text-sender">{{ message.role === 'user' ? '我' : '小暖' }}</p>
+          <article v-for="message in messages" :key="message.id" class="connected-text-message" :class="message.role === 'user' ? 'is-user' : 'is-assistant'" :aria-label="message.role === 'user' ? '我' : '小暖'" data-testid="message">
+            <p v-if="message.role === 'assistant'" class="connected-text-sender">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg>
+              小暖
+            </p>
             <div class="connected-text-bubble">
+              <ConnectedInterviewPhoto v-for="(mediaId, index) in message.image_ids || []" :key="mediaId" :session-id="sessionId" :media-id="mediaId" :index="index" zoomable />
               <p v-if="message.content">{{ message.content }}</p>
-              <ConnectedInterviewPhoto v-for="(mediaId, index) in message.image_ids || []" :key="mediaId" :session-id="sessionId" :media-id="mediaId" :index="index" />
             </div>
-            <span v-if="message.role === 'user'" class="connected-text-saved">{{ savePending ? '等待保存确认' : '已保存' }}</span>
+            <span v-if="message.role === 'user' && savePending" class="connected-text-saved">等待保存确认</span>
           </article>
-          <p v-if="busy && sessionId" class="connected-text-status" role="status">{{ selectedPhoto ? '正在发送图片，请稍候…' : '小暖正在回复，请稍候…' }}</p>
+          <PhotoProgress v-if="photoProgress && selectedPhoto">{{ photoProgress }}</PhotoProgress>
+          <p v-else-if="busy && sessionId" class="connected-text-status" role="status">小暖正在回复，请稍候…</p>
         </section>
         <button v-if="!followLatest" type="button" class="connected-text-latest" @click="scrollTextToLatest(true)">回到最新对话</button>
         <footer class="connected-text-composer">
@@ -741,14 +818,20 @@ onBeforeUnmount(() => {
           <button v-if="pendingReply || savePending" type="button" class="connected-text-retry" :disabled="busy || loading" data-testid="retry-reply" @click="retry">{{ savePending ? '重试保存' : '重试回复' }}</button>
           <button v-else-if="needsRefresh" type="button" class="connected-text-retry" :disabled="busy || loading" data-testid="refresh-interview" @click="refresh">重新读取记录</button>
           <button v-else-if="paused && !busy && !loading" type="button" class="connected-text-retry" data-testid="start-text-interview" @click="begin('text')">{{ sessionId ? '继续写' : '重新开始文字讲述' }}</button>
-          <label for="connected-answer">写下您的回答</label>
-          <textarea id="connected-answer" v-model="draft" :disabled="busy || loading || paused || pendingReply || savePending || needsRefresh" rows="3" placeholder="想到哪里，就写到哪里…"></textarea>
           <SelectedInterviewPhoto v-if="selectedPhoto" :file="selectedPhoto" :preview-url="photoPreview"
-            :disabled="busy || needsRefresh || savePending || pendingReply" @remove="removePhoto" />
-          <button type="button" class="connected-text-send" :disabled="!canSend" data-testid="send-answer" @click="send">{{ busy ? '正在发送…' : selectedPhoto ? draft.trim() ? '发送图片和文字' : '发送图片' : '发送这段文字' }}</button>
-          <div class="connected-text-secondary">
-            <button type="button" class="connected-text-upload" :disabled="!canChoosePhoto" data-testid="upload-photo" @click="choosePhoto">上传图片</button>
-            <button type="button" class="connected-text-finish" :disabled="!canFinish" data-testid="finish-interview" @click="finish">结束并整理</button>
+            :disabled="busy || needsRefresh || savePending || pendingReply" @remove="removePhoto">
+            <button type="button" class="photo-replace" :disabled="!canChoosePhoto" data-testid="upload-photo" @click="choosePhoto">换一张</button>
+          </SelectedInterviewPhoto>
+          <textarea id="connected-answer" v-model="draft" :disabled="busy || loading || paused || pendingReply || savePending || needsRefresh" rows="2" aria-label="写下您的回忆" placeholder="写下您的回忆…"></textarea>
+          <div class="connected-text-tools">
+            <button v-if="!selectedPhoto" type="button" class="connected-text-upload" :disabled="!canChoosePhoto" data-testid="upload-photo" @click="choosePhoto">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-8M16 5h6m-3-3v6M5 21l9-9a2 2 0 0 1 3 0l4 4"/><circle cx="8.5" cy="8.5" r="1.5"/></svg>
+              加照片
+            </button>
+            <button type="button" class="connected-text-send" :disabled="!canSend" data-testid="send-answer" @click="send">
+              {{ busy && !photoProgress ? '发送中…' : '发送' }}
+              <svg v-if="!busy" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+            </button>
           </div>
           <p v-if="hasNarration && !hasWrittenNarration && !selectedPhoto && !busy" class="connected-text-status">再补充一段文字回忆，就可以结束并整理。</p>
         </footer>
@@ -758,19 +841,28 @@ onBeforeUnmount(() => {
           <p v-if="chapterTitle && topic" class="prototype-interview-chapter">{{ chapterTitle }}</p>
           <h1>{{ title }}</h1>
           <p v-if="targetStoryId" class="prototype-interview-description" data-testid="supplement-target">补充《{{ targetStoryTitle || title }}》，整理后会更新这篇故事。</p>
-          <p v-else-if="entryPreview || (isGlobal && !sessionId)" class="prototype-interview-description">{{ entryPreview ? '和小暖聊聊这一章，慢慢回忆这段生活。' : '想到什么就聊什么，小暖会陪您找到想讲的故事。' }}</p>
+          <p v-else-if="isGlobal && !sessionId" class="prototype-interview-description">想起点什么随时可以从这里开始，不用再回去找讲述的章节。如果有上次没有讲完的经历，我会提醒您具体讲到哪里了。</p>
           <p v-else-if="!sessionId && topic?.description" class="prototype-interview-description">{{ topic.description }}</p>
         </section>
         <section v-if="showVoice" class="prototype-interview-voice connected-voice" aria-label="语音访谈" data-testid="voice-call">
           <div class="connected-call-identity">
             <h1>小暖</h1>
-            <p class="connected-call-status" role="status">{{ callStatus }}</p>
+            <p class="connected-call-status" role="status">
+              <svg v-if="ringState === 'listening'" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/>
+              </svg>
+              <svg v-else-if="ringState === 'speaking'" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M11 4 5.5 9H2v6h3.5l5.5 5zM15.5 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/>
+              </svg>
+              {{ callStatus }}
+            </p>
           </div>
-          <ConnectedInterviewPhoto v-if="pausedPhotoId" :session-id="sessionId" :media-id="pausedPhotoId" />
-          <VoiceRing v-else :state="ringState" :level="voiceLevel"/>
+          <VoiceRing live :state="ringState" :level="voiceLevel">
+            <ConnectedInterviewPhoto v-if="callPhotoId" :session-id="sessionId" :media-id="callPhotoId" in-ring />
+          </VoiceRing>
           <div class="connected-call-caption" aria-live="polite" aria-atomic="true" data-testid="call-subtitle">
             <p v-if="pausedPhotoId">照片已保存，点「继续」接着讲。</p>
-            <p v-else-if="voicePhase === 'connecting' && status === 'voice_photo_saved'">小暖正在看照片…</p>
+            <p v-else-if="voicePhase === 'connecting' && status === 'voice_photo_saved'">小暖正在细看这张照片</p>
             <p v-else-if="pausedPhotoReply || voiceCaption">{{ pausedPhotoReply || voiceCaption }}</p>
           </div>
         </section>
@@ -795,7 +887,8 @@ onBeforeUnmount(() => {
           <template v-if="selectedPhoto">
             <SelectedInterviewPhoto :file="selectedPhoto" :preview-url="photoPreview"
               :disabled="busy || needsRefresh || savePending || pendingReply" @remove="removePhoto" />
-            <button class="prototype-interview-action" type="button" :disabled="!canSend" data-testid="send-answer" @click="send">{{ busy ? '请稍候…' : '发送图片' }}</button>
+            <PhotoProgress v-if="photoProgress">{{ photoProgress }}</PhotoProgress>
+            <button v-show="!photoProgress" class="prototype-interview-action" type="button" :disabled="!canSend" data-testid="send-answer" @click="send">{{ busy ? '请稍候…' : '发送图片' }}</button>
           </template>
           <div class="connected-call-controls" :class="{ 'has-photo-control': pausedCall }">
             <button class="connected-call-control is-pause" type="button" :disabled="busy || loading || voiceSettling || checkingPhoto || (!!selectedPhoto && !needsCallRecovery)"
@@ -822,9 +915,10 @@ onBeforeUnmount(() => {
         </footer>
         <footer v-else class="prototype-interview-actions">
           <p v-if="error" class="prototype-interview-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
+          <p v-if="photoError" class="prototype-interview-error" role="alert">{{ photoError }}</p>
           <template v-if="entryPreview">
             <div class="connected-interview-entry-actions">
-              <button v-for="entry in entryModes" :key="entry.mode" class="prototype-interview-action" :class="{ 'is-text-entry': entry.mode === 'text' }" type="button" disabled :data-testid="`start-${entry.mode}-interview`" aria-describedby="interview-entry-status">{{ entry.label }}</button>
+              <InterviewChoice v-for="entry in entryModes" :key="entry.mode" :mode="entry.mode" disabled :data-testid="`start-${entry.mode}-interview`" aria-describedby="interview-entry-status">{{ entry.label }}</InterviewChoice>
             </div>
             <p id="interview-entry-status" class="prototype-topic-note-hint">暂未开放</p>
           </template>
@@ -837,7 +931,8 @@ onBeforeUnmount(() => {
             <button v-if="pendingReply || savePending" class="prototype-interview-action" type="button" :disabled="busy || loading" data-testid="retry-reply" @click="retry">{{ savePending ? '重试保存' : '重试回复' }}</button>
             <button v-else-if="needsRefresh" class="prototype-interview-action" type="button" :disabled="busy || loading" data-testid="refresh-interview" @click="refresh">重新读取记录</button>
             <div v-else-if="paused" class="connected-interview-entry-actions">
-              <button v-for="entry in availableEntryModes" :key="entry.mode" class="prototype-interview-action" :class="{ 'is-text-entry': entry.mode === 'text' }" type="button" :disabled="busy || loading || voiceSettling" :data-testid="`start-${entry.mode}-interview`" @click="begin(entry.mode)">{{ entry.label }}</button>
+              <InterviewChoice v-for="entry in availableEntryModes" :key="entry.mode" :mode="entry.mode" :disabled="photoBusy"
+                :data-testid="`start-${entry.mode}-interview`" @click="entry.mode === 'photo' ? choosePhoto() : begin(entry.mode)">{{ entry.label }}</InterviewChoice>
             </div>
             <button v-else class="prototype-interview-action" type="button" :disabled="busy" data-testid="pause-interview" @click="pause">暂停</button>
             <button v-if="sessionId" class="prototype-interview-secondary" type="button" :disabled="!canFinish" data-testid="finish-interview" @click="finish">结束并整理</button>
@@ -848,7 +943,7 @@ onBeforeUnmount(() => {
         </footer>
       </template>
     </template>
-    <input v-if="showTextChat || showVoice" ref="photoInput" type="file" accept="image/*,.heic,.heif" hidden
+    <input ref="photoInput" type="file" accept="image/*,.heic,.heif" hidden
       aria-label="选择讲述图片" data-testid="photo-input" @change="selectPhoto">
   </main>
   <dialog v-if="showVoice" ref="callSummary" class="connected-call-summary" aria-labelledby="call-summary-title" aria-describedby="call-summary-description"

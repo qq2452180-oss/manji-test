@@ -129,6 +129,19 @@ def test_photo_only_message_keeps_empty_text_without_media_fields_or_invented_de
     assert context[1]["data"]["additional_kwargs"]["media_ids"] == [12, 13]
 
 
+def test_photo_opening_keeps_user_photo_and_question_but_skips_internal_context(profile):
+    service, _, interviews = profile
+    save_context(interviews, [
+        AIMessage(id="1", content="", additional_kwargs={"kind": "photo_context"}),
+        HumanMessage(id="2", content="", additional_kwargs={"media_ids": [27]}),
+        AIMessage(id="3", content="您当时住在哪儿？"),
+    ])
+    assert service.get_session_messages(11, 7) == [
+        {"message_id": "2", "role": "user", "content": ""},
+        {"message_id": "3", "role": "assistant", "content": "您当时住在哪儿？"},
+    ]
+
+
 def test_empty_session_has_no_messages(profile):
     service, _, interviews = profile
     save_context(interviews, [])

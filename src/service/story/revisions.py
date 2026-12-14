@@ -2,6 +2,8 @@
 
 from psycopg.types.json import Jsonb
 
+from ..session_visibility import VISIBLE_SESSION
+
 
 class StoryVersionConflict(ValueError):
     pass
@@ -177,7 +179,8 @@ class StoryRevisionRepository:
                 "CASE WHEN session.finish_time IS NULL THEN 'in_progress' ELSE 'organizing' END AS status "
                 'FROM story_revisions AS revision JOIN interview_sessions AS session '
                 'ON session.id::text = revision.source_session_id AND session.user_id = revision.user_id '
-                "WHERE revision.user_id = %s AND revision.story_id = %s AND revision.status <> 'completed'",
+                "WHERE revision.user_id = %s AND revision.story_id = %s AND revision.status <> 'completed' "
+                f"AND {VISIBLE_SESSION}",
                 (user_id, story_id),
             ).fetchone()
         return row
@@ -190,10 +193,14 @@ class StoryRevisionRepository:
                 'AND session.user_id = story.user_id WHERE story.id = %s AND story.user_id = %s',
                 (story_id, user_id),
             ).fetchone()
+            # 来源列表与当前补充使用同一个条件。创建和复用补充仍按原记录查找。
             supplements = connection.execute(
-                "SELECT source_session_id AS session_id, 'supplement' AS kind, "
-                "CASE WHEN status = 'interviewing' THEN 'in_progress' WHEN status = 'completed' THEN 'completed' "
-                "ELSE 'organizing' END AS status FROM story_revisions WHERE story_id = %s AND user_id = %s ORDER BY id",
+                "SELECT revision.source_session_id AS session_id, 'supplement' AS kind, "
+                "CASE WHEN revision.status = 'interviewing' THEN 'in_progress' "
+                "WHEN revision.status = 'completed' THEN 'completed' ELSE 'organizing' END AS status "
+                "FROM story_revisions AS revision JOIN interview_sessions AS session "
+                "ON session.id::text = revision.source_session_id AND session.user_id = revision.user_id "
+                f"WHERE revision.story_id = %s AND revision.user_id = %s AND {VISIBLE_SESSION} ORDER BY revision.id",
                 (story_id, user_id),
             ).fetchall()
         sources = []

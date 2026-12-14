@@ -133,7 +133,7 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
       context.close().catch(() => {});
       context = null;
     }
-    onAudioLevel(0);
+    onAudioLevel(0, 0);
   }
 
   function finish(error) {
@@ -198,11 +198,14 @@ export function createSeedVoice({ onEvent = () => {}, onAudioLevel = () => {}, o
           if (!active || closed) return;
           if (data === 'flushed') { sendStop(); return; }
           // 开场播报的声音还在喇叭里响着，这时上行只会把回声送成“用户插话”。
-          if (openingHold) return;
+          if (openingHold) {
+            if (sources.size) onAudioLevel(0, data.playbackLevel);
+            return;
+          }
           try {
             if (socket.bufferedAmount > MAX_SEND_QUEUE) throw new Error('语音网络拥堵，请重新连接。');
             socket.send(data.pcm);
-            onAudioLevel(data.level);
+            onAudioLevel(data.level, data.playbackLevel);
           } catch (error) { finish(error); }
         };
         preparing.resolve();

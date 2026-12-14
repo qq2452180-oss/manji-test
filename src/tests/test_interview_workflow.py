@@ -1,9 +1,11 @@
 """四节点工作流的真实服务入口、参考记忆和冷恢复；模型及存储均离线。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 from io import BytesIO
 import json
+from threading import Barrier
 from unittest.mock import Mock
 
 from fastapi import FastAPI
@@ -1414,3 +1416,159 @@ def test_finish_without_user_materials_keeps_session_open_for_a_later_valid_stor
     supplied = [json.loads(text) for role, text in flow.writer.call_args.args[0] if role == "user"]
     assert len(supplied) == 1
     assert [message["text"] for message in supplied[0]["messages"] if message["role"] == "user"] == [original]
+
+
+@pytest.mark.parametrize("mode", ["voice", "text"])
+@pytest.mark.parametrize("topic", [{}, {"topic_id": TOPIC_ID}])
+def test_start_entry_photo_reaches_initial_graph_state(flow, interview_client, mode, topic):
+    result = interview_client.post("/api/interviews", json={
+        **topic, "entry_source": "photo", "resume_mode": mode,
+    })
+    assert result.status_code == 201
+    data = result.json()
+    assert data["resume_mode"] == mode
+    assert data["interview_scope"] == ("chapter" if topic else "global")
+    assert snapshot(flow, data["session_id"]).values["entry_source"] == "photo"
+    assert data["status"] == "awaiting_photo" and data["next_node"] is None
+    assert "opening_text" not in data and "assistant_text" not in data
+    current = interview_client.get("/api/interviews/" + data["session_id"]).json()
+    assert current["status"] == "awaiting_photo" and current["messages"] == []
+    flow.model.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [
+    {"entry_source": "photo"},
+    {"entry_source": "photo", "resume_mode": None},
+    {"entry_source": "photo", "resume_mode": "photo"},
+    {"entry_source": "other", "resume_mode": "text"},
+    {"entry_source": "photo", "resume_mode": "voice", "target_story_id": 42},
+])
+def test_start_entry_invalid_request_has_no_side_effects(flow, interview_client, body):
+    flow.story_repository.start_supplement = Mock()
+    assert interview_client.post("/api/interviews", json=body).status_code == 422
+    assert flow.repository.rows == {}
+    flow.story_repository.start_supplement.assert_not_called()
+    flow.inputs.build.assert_not_called()
+    flow.model.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [
+    {"resume_mode": "photo"},
+    {"entry_source": None, "resume_mode": "voice"},
+])
+def test_start_entry_keeps_legacy_requests_compatible(flow, interview_client, body):
+    result = interview_client.post("/api/interviews", json=body)
+    assert result.status_code == 201
+    assert result.json()["resume_mode"] == body["resume_mode"]
+    assert result.json()["status"] == "awaiting_first_input"
+    flow.model.assert_called_once()
+
+
+def test_start_entry_reaches_new_story_supplement(flow, interview_client):
+    sid = str(flow.repository.create(1, "text")["id"])
+    revision = {"id": 1, "source_session_id": sid, "story_id": 42, "status": "interviewing",
+                "base_story": {"title": "老家", "body": "小时候我家门口有棵树。"}}
+    flow.story_repository.start_supplement = Mock(return_value=(revision, TOPIC))
+    result = interview_client.post("/api/interviews", json={
+        "entry_source": "photo", "resume_mode": "text", "topic_id": TOPIC_ID, "target_story_id": 42,
+    })
+    assert result.status_code == 201
+    state = snapshot(flow, sid).values
+    assert state["entry_source"] == "photo" and state["target_story_id"] == 42
+    assert state["interview_context"]["selected_topic"]["id"] == TOPIC_ID
+    assert result.json()["status"] == "awaiting_photo"
+    flow.model.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["voice", "text"])
+def test_photo_opening_keeps_context_without_an_empty_question_after_restart(flow, mode):
+    started = flow.service.start(1, mode, topic_id=TOPIC_ID, entry_source="photo")
+    sid = started["session_id"]
+    restored = InterviewService(
+        build_graph(story_repository=flow.story_repository), flow.media, flow.repository,
+        story_repository=flow.story_repository, memory_inputs=flow.inputs, catalog=flow.catalog,
+    )
+    session = restored.get_session(1, sid)
+    assert session["status"] == "awaiting_photo" and session["messages"] == []
+    assert session["selected_topic"] == TOPIC and session["resume_mode"] == mode
+    flow.model.assert_not_called()
+
+    text = "这是我小时候的家。" if mode == "text" else ""
+    result = restored.upload_photo(1, sid, BytesIO(b"photo"), text, first_turn=True)
+    if mode == "voice":
+        assert result["status"] == "voice_photo_saved"
+        flow.model.assert_not_called()
+    else:
+        assert result["status"] == "interview_replied"
+        flow.model.assert_called_once()
+        prompt = convert_to_messages(flow.model.call_args.args[0])
+        assert any(m.type == "system" and PROFILE in m.content for m in prompt)
+        assert not any(m.type == "ai" for m in prompt)
+
+
+def test_first_photo_checks_run_before_saving_and_allow_switching_mode(flow, interview_client):
+    started = interview_client.post("/api/interviews", json={"entry_source": "photo", "resume_mode": "voice"})
+    path = "/api/interviews/" + started.json()["session_id"]
+    files = {"photo": ("yard.png", b"image", "image/png")}
+    first = {"first_turn": "true"}
+
+    # 未传图时，可刷新访谈背景、切换语音和文字，不能绕过照片直接讲述。
+    assert interview_client.post(path + "/resume").json()["status"] == "awaiting_photo"
+    assert interview_client.post(path + "/input", json={"text": "先讲一句"}).status_code == 409
+    assert interview_client.post(path + "/photos", files=files).status_code == 422
+    assert interview_client.post(path + "/photos", files=files, data={**first, "text": "语音带字"}).status_code == 422
+    assert interview_client.patch(path + "/mode", json={"resume_mode": "photo"}).status_code == 422
+    assert interview_client.patch(path + "/mode", json={"resume_mode": "text"}).status_code == 200
+    assert interview_client.post(path + "/photos", files=files, data={**first, "text": "  "}).status_code == 422
+    assert interview_client.get(path).json()["status"] == "awaiting_photo"
+    flow.media.upload.assert_not_called()
+    flow.model.assert_not_called()
+
+    # 首轮只生成一条图文消息。重复提交只返回冲突，不写第二张图，不重复提问。
+    data = {**first, "text": "  这是外婆家的院子。  "}
+    reply = interview_client.post(path + "/photos", files=files, data=data)
+    assert reply.status_code == 201 and reply.json()["status"] == "interview_replied"
+    assert interview_client.post(path + "/photos", files=files, data=data).status_code == 409
+    flow.media.upload.assert_called_once()
+    flow.model.assert_called_once()
+    [turn] = [m for m in convert_to_messages(flow.model.call_args.args[0]) if isinstance(m, HumanMessage)]
+    assert turn.content[0] == {"type": "text", "text": data["text"].strip()}
+    assert turn.content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    # 照片开场结束后，仍允许原文字聊天单发照片。
+    assert interview_client.post(path + "/photos", files=files).status_code == 201
+
+
+@pytest.mark.parametrize("mode", ["voice", "text"])
+def test_first_photo_double_click_only_saves_once(flow, mode):
+    sid = flow.service.start(1, mode, topic_id=TOPIC_ID, entry_source="photo")["session_id"]
+    text = "我在这里上学。" if mode == "text" else ""
+    barrier = Barrier(2)
+
+    def submit():
+        barrier.wait(timeout=5)
+        try:
+            return flow.service.upload_photo(1, sid, BytesIO(b"image"), text, first_turn=True)["status"]
+        except InterviewError as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(submit) for _ in range(2)]
+        results = [job.result(timeout=10) for job in attempts]
+    expected = "voice_photo_saved" if mode == "voice" else "interview_replied"
+    assert set(results) == {expected, 409}
+    flow.media.upload.assert_called_once()
+    assert flow.model.call_count == (0 if mode == "voice" else 1)
+
+
+def test_first_photo_retry_uses_saved_message(flow):
+    sid = flow.service.start(1, "text", topic_id=TOPIC_ID, entry_source="photo")["session_id"]
+    flow.model.side_effect = [RuntimeError("offline"), "院子里种了什么？"]
+    with pytest.raises(InterviewError) as error:
+        flow.service.upload_photo(1, sid, BytesIO(b"image"), "我家院子", first_turn=True)
+    assert error.value.status_code == 502
+    assert flow.service.get_session(1, sid)["status"] == "reply_pending"
+    # 图文已经保存，重试只让模型继续回复。
+    assert flow.service.retry(1, sid)["status"] == "interview_replied"
+    assert [m["content"] for m in flow.service.get_session(1, sid)["messages"]] == ["我家院子", "院子里种了什么？"]
+    flow.media.upload.assert_called_once()
+    assert flow.model.call_count == 2

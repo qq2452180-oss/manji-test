@@ -15,7 +15,11 @@ const failedPreviewUrl = ref(null);
     <img v-if="previewUrl && previewUrl !== failedPreviewUrl" :key="previewUrl" :src="previewUrl"
       class="connected-text-attachment-preview" alt="待发送的图片" @error="failedPreviewUrl = $event.currentTarget.getAttribute('src')">
     <span>{{ file.name }}<span v-if="!previewUrl || previewUrl === failedPreviewUrl" class="preview-notice" role="status">无法预览，仍可发送</span></span>
-    <button type="button" :disabled="disabled" aria-label="移除待发送图片" @click="$emit('remove')">移除</button>
+    <slot />
+    <button type="button" :disabled="disabled" aria-label="移除待发送图片" @click="$emit('remove')">
+      <svg v-if="$slots.default" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      <template v-else>移除</template>
+    </button>
   </div>
 </template>
 
@@ -43,7 +47,7 @@ const failedPreviewUrl = ref(null);
 }
 .connected-text-attachment > span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .preview-notice { display:block; }
-.connected-text-attachment button {
+.connected-text-attachment button, :slotted(.photo-replace) {
   flex:none;
   min-height:44px;
   padding:8px 10px;
@@ -54,4 +58,9 @@ const failedPreviewUrl = ref(null);
   font-size:calc(16px * var(--manji-text-scale,1));
 }
 .connected-text-attachment button:disabled { color:#665d54; }
+.is-text-screen .connected-text-attachment { margin:0 0 8px; padding:0; background:none; border:0; gap:4px; }
+.is-text-screen .connected-text-attachment-preview { width:min(34%,96px); height:75px; object-fit:cover; border-radius:11px; }
+.is-text-screen .connected-text-attachment-preview + span { display:none; }
+.is-text-screen .connected-text-attachment button { display:grid; place-items:center; min-width:44px; color:var(--prototype-muted); }
+:slotted(.photo-replace) { margin-left:auto; }
 </style>

@@ -1,7 +1,6 @@
 /* Approved button colors, limited to the connected interview and setup pages.
    Keep the shared prototype palette and all control dimensions unchanged. */
-#app [data-testid="connected-interview-page"] .connected-interview-choice-button:not(.is-text-entry),
-#app [data-testid="connected-interview-page"] .prototype-interview-action:not(.is-text-entry),
+#app [data-testid="connected-interview-page"] .prototype-interview-action,
 #app [data-testid="connected-interview-page"] [data-testid="send-answer"],
 #app [data-testid="connected-interview-page"] .prototype-interview-secondary[data-testid="finish-interview"],
 #app [data-testid="call-summary"] [data-testid="generate-biography"],
@@ -14,8 +13,6 @@
   --connected-button-outline: none;
 }
 
-#app [data-testid="connected-interview-page"] .connected-interview-choice-button.is-text-entry,
-#app [data-testid="connected-interview-page"] .connected-interview-entry-actions .is-text-entry,
 #app [data-testid="connected-interview-page"] .prototype-interview-secondary:not([data-testid="send-answer"]):not([data-testid="finish-interview"]),
 #app [data-testid="connected-interview-page"] .connected-call-text,
 #app [data-testid="call-summary"] [data-testid="chat-later"],
@@ -27,7 +24,7 @@
   --connected-button-outline: inset 0 0 0 2px #b84007;
 }
 
-#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text),
+#app [data-testid="connected-interview-page"] :is(.prototype-interview-action, .prototype-interview-secondary, .connected-call-text),
 #app [data-testid="call-summary"] .connected-call-summary-actions button,
 #app [data-testid="connected-home-page"] .decade-confirm,
 #app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code) {
@@ -39,7 +36,7 @@
   opacity: 1;
 }
 
-#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text):hover:not(:disabled),
+#app [data-testid="connected-interview-page"] :is(.prototype-interview-action, .prototype-interview-secondary, .connected-call-text):hover:not(:disabled),
 #app [data-testid="call-summary"] .connected-call-summary-actions button:hover:not(:disabled),
 #app [data-testid="connected-home-page"] .decade-confirm:hover:not(:disabled),
 #app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code):hover:not(:disabled) {
@@ -47,14 +44,14 @@
   border-color: transparent;
 }
 
-#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text):active:not(:disabled),
+#app [data-testid="connected-interview-page"] :is(.prototype-interview-action, .prototype-interview-secondary, .connected-call-text):active:not(:disabled),
 #app [data-testid="call-summary"] .connected-call-summary-actions button:active:not(:disabled),
 #app [data-testid="connected-home-page"] .decade-confirm:active:not(:disabled),
 #app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code):active:not(:disabled) {
   background: var(--connected-button-active);
 }
 
-#app [data-testid="connected-interview-page"] :is(.connected-interview-choice-button, .prototype-interview-action, .prototype-interview-secondary, .connected-call-text):disabled,
+#app [data-testid="connected-interview-page"] :is(.prototype-interview-action, .prototype-interview-secondary, .connected-call-text):disabled,
 #app [data-testid="call-summary"] .connected-call-summary-actions button:disabled,
 #app [data-testid="connected-home-page"] .decade-confirm:disabled,
 #app [data-testid="connected-login-page"] .account-form:has(#login-phone) :is(.account-submit, .send-code):disabled {

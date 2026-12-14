@@ -15,6 +15,8 @@ class OpeningContext(TypedDict):
 
 
 class WorkflowState(TypedDict, total=False):
+    # 新建访谈时的入口来源，和用户选择的语音或文字方式分开记录。
+    entry_source: Literal["photo"] | None
     # 服务端从登录身份或已保存会话中取得的用户编号。
     user_id: int
     # 仅兼容旧会话保存的规划，新访谈直接使用所选话题与记忆。

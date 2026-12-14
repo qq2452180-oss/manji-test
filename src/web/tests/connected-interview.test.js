@@ -7,7 +7,7 @@ import { finishingHomeUrl } from '../src/lib/workflow-navigation.js';
 
 vi.mock('../src/lib/workflow-api.js', async importOriginal => ({
   ...await importOriginal(),
-  ensureIdentity: vi.fn(), getCatalog: vi.fn(), getStory: vi.fn(), startInterview: vi.fn(),
+  ensureIdentity: vi.fn(), getCatalog: vi.fn(), getStory: vi.fn(), startInterview: vi.fn(), updateInterviewMode: vi.fn(),
   getInterview: vi.fn(), submitText: vi.fn(), retryInterview: vi.fn(), finishInterview: vi.fn(), startBackgroundFinish: vi.fn(),
   uploadInterviewPhoto: vi.fn(), getInterviewPhoto: vi.fn(),
 }));
@@ -51,7 +51,7 @@ describe('connected story supplementation', () => {
     const page = mount(ConnectedInterviewPage); await flushPromises();
     const choice = page.get('[data-testid="interview-entry-choice"]');
     expect(choice.get('h1').text()).toBe('补充《木工师傅》');
-    expect(choice.findAll('button').map(button => button.text())).toEqual(['语音讲述', '文字讲述']);
+    expect(choice.findAll('button').map(button => button.text())).toEqual(['语音讲述', '文字讲述', '上传照片讲述']);
     expect(page.find('textarea').exists()).toBe(false);
     expect(page.get('.prototype-interview-back').text()).toBe('返回故事');
     expect(page.get('.prototype-interview-back').attributes('href')).toBe('./story.html?story_id=81');
@@ -192,9 +192,12 @@ describe('connected text interview', () => {
     if (search) {
       expect(page.find('[data-testid="interview-entry-choice"]').exists()).toBe(true);
       expect(page.get('h1').text()).toBe('青年生活');
+      expect(page.find('[data-testid="interview-entry-choice"] p').exists()).toBe(false);
     } else {
       expect(page.find('[data-testid="interview-entry-choice"]').exists()).toBe(false);
       expect(page.get('h1').text()).toBe('和小暖聊聊');
+      expect(page.get('h1 + .prototype-interview-description').text())
+        .toBe('想起点什么随时可以从这里开始，不用再回去找讲述的章节。如果有上次没有讲完的经历，我会提醒您具体讲到哪里了。');
       expect(page.find('.prototype-interview-label').exists()).toBe(false);
     }
     expect(document.title).toBe(search ? '慢记 · 青年生活' : '慢记 · 和小暖聊聊');
@@ -290,8 +293,8 @@ describe('connected text interview', () => {
     expect(api.getCatalog).toHaveBeenCalledTimes(2);
     expect(document.title).toBe(`慢记 · ${topic.title}`);
     expect(page.find('[data-testid="interview-entry-choice"]').exists()).toBe(true);
-    expect(page.get('h1').text()).toBe(topic.title);
-    expect(page.text()).toContain(topic.description);
+    expect(page.get('h1').text()).toBe('直接和小暖讲述您的经历');
+    expect(page.text()).not.toContain(topic.description);
     expect(page.text()).not.toContain('过期的话题标题');
     expect(page.get('[data-testid="start-text-interview"]').element.disabled).toBe(false);
     expect(api.ensureIdentity).not.toHaveBeenCalled();
@@ -302,10 +305,11 @@ describe('connected text interview', () => {
     const pending = deferred(); api.startInterview.mockReturnValue(pending.promise);
     const page = open(); await flushPromises();
     expect(page.get('[data-testid="interview-entry-choice"]').findAll('button').map(button => button.text()))
-      .toEqual(['语音访谈', '文字访谈']);
-    expect(page.findAll('button')).toHaveLength(2);
-    expect(page.get('h1').text()).toBe(topic.title);
-    expect(page.text()).toContain(topic.description);
+      .toEqual(['语音讲述', '文字讲述', '上传照片讲述']);
+    expect(page.findAll('button')).toHaveLength(3);
+    expect(page.get('h1').text()).toBe('直接和小暖讲述您的经历');
+    expect(page.find('[data-testid="interview-entry-choice"] p').exists()).toBe(false);
+    expect(page.text()).not.toContain(topic.description);
     expect(page.find('textarea').exists()).toBe(false);
     expect(page.find('[data-testid="finish-interview"]').exists()).toBe(false);
     expect(api.ensureIdentity).not.toHaveBeenCalled();
@@ -316,6 +320,7 @@ describe('connected text interview', () => {
     pending.resolve({ session_id: '41', status: 'awaiting_first_input', opening_text: opening.content });
     await flushPromises();
     expect(new URLSearchParams(location.search).get('session_id')).toBe('41');
+    expect(page.get('h1').text()).toBe(topic.title);
     expect(page.get('[data-testid="message"]').text()).toContain(opening.content);
   });
 
@@ -665,11 +670,131 @@ describe('connected text photo messages', () => {
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   });
 
-  it('keeps the entrance unchanged and shows distinct messages with a three-line composer after choosing text', async () => {
+  it('previews locally, keeps the draft on replacement and sends one first photo with text', async () => {
+    const page = open('?topic_id=12&story_id=81'); await flushPromises();
+    const input = page.get('[data-testid="photo-input"]');
+    await page.get('[data-testid="start-photo-interview"]').trigger('click');
+    await returnPhoto(input, null);
+    expect(page.find('.photo-start').exists()).toBe(false);
+    await page.get('[data-testid="start-photo-interview"]').trigger('click');
+    await returnPhoto(input, file());
+    expect(page.get('.photo-preview img').attributes('src')).toBe('blob:interview-photo-1');
+    expect(page.find('textarea').exists()).toBe(false);
+    await page.get('[data-testid="photo-text"]').trigger('click');
+    const send = page.get('[data-testid="send-first-photo"]');
+    await page.get('textarea').setValue('  ');
+    expect(send.element.disabled).toBe(true);
+    await page.get('textarea').setValue('  外婆家。 ');
+    const replacement = file('home.png');
+    await page.get('.photo-start header .photo-link').trigger('click');
+    await returnPhoto(input, replacement);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:interview-photo-1');
+    expect(page.get('textarea').element.value).toBe('  外婆家。 ');
+    expect(api.startInterview).not.toHaveBeenCalled();
+    expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
+
+    api.startInterview.mockResolvedValueOnce({ session_id: '41', status: 'awaiting_photo', resume_mode: 'text' });
+    api.getInterview.mockResolvedValue(session([photoMessage('外婆家。'), photoReply], {
+      status: 'interview_replied', target_story_id: '81',
+    }));
+    const upload = deferred();
+    api.uploadInterviewPhoto.mockReturnValueOnce(upload.promise);
+    send.element.click(); send.element.click(); await flushPromises();
+    expect(page.get('.photo-start .photo-progress').text()).toBe('正在与小暖分享这段回忆');
+    expect(page.get('.photo-caption').text()).toBe('外婆家。');
+    expect(page.find('[data-testid="send-first-photo"]').exists()).toBe(false);
+    upload.resolve({ status: 'interview_replied' }); await flushPromises();
+    expect(page.find('.photo-progress').exists()).toBe(false);
+    expect(api.startInterview).toHaveBeenCalledExactlyOnceWith('12', { targetStoryId: '81', resumeMode: 'text', entrySource: 'photo' });
+    expect(api.uploadInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', replacement, '外婆家。', { firstTurn: true });
+    expect(api.submitText).not.toHaveBeenCalled();
+    expect(page.get('.connected-text-messages').text()).toContain(photoReply.content);
+    expect(page.get('textarea').element.value).toBe('');
+  });
+
+  it('returns to the same photo and editable draft when the first upload fails', async () => {
+    const page = open(); await flushPromises();
+    await page.get('[data-testid="start-photo-interview"]').trigger('click');
+    await returnPhoto(page.get('[data-testid="photo-input"]'), file());
+    await page.get('[data-testid="photo-text"]').trigger('click');
+    await page.get('textarea').setValue('老家的小院。');
+    const waiting = session([], { status: 'awaiting_photo', resume_mode: 'text' });
+    api.startInterview.mockResolvedValueOnce(waiting);
+    api.getInterview.mockResolvedValue(waiting);
+    api.uploadInterviewPhoto.mockRejectedValueOnce(new Error('上传失败'));
+    await page.get('[data-testid="send-first-photo"]').trigger('click'); await flushPromises();
+    expect(page.find('.photo-progress').exists()).toBe(false);
+    expect(page.get('[role="alert"]').text()).toContain('上传失败');
+    expect(page.get('.photo-preview img').attributes('src')).toBe('blob:interview-photo-1');
+    expect(page.get('textarea').element.value).toBe('老家的小院。');
+    expect(page.get('[data-testid="send-first-photo"]').element.disabled).toBe(false);
+  });
+
+  it('appends a photo and text to the same chapter interview without repeating the opening', async () => {
+    const history = [opening, answer, reply];
+    api.getInterview.mockResolvedValue(session(history, { status: 'interview_replied', resume_mode: 'voice' }));
+    const page = open('?chapter_id=3&topic_id=12&session_id=41'); await flushPromises();
+    expect(page.get('[data-testid="interview-entry-choice"]').findAll('button').map(button => button.text()))
+      .toEqual(['语音讲述', '文字讲述', '上传照片讲述']);
+    const image = file(), text = '这是师傅的工作台。';
+    await page.get('[data-testid="start-photo-interview"]').trigger('click');
+    await returnPhoto(page.get('[data-testid="photo-input"]'), image);
+    await page.get('[data-testid="photo-text"]').trigger('click');
+    await page.get('textarea').setValue(text);
+    expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
+    api.uploadInterviewPhoto.mockImplementationOnce(async () => {
+      api.getInterview.mockResolvedValue(session([...history, photoMessage(text), photoReply], { status: 'interview_replied' }));
+    });
+    await page.get('[data-testid="send-first-photo"]').trigger('click'); await flushPromises();
+    expect(api.startInterview).not.toHaveBeenCalled();
+    expect(api.updateInterviewMode).toHaveBeenCalledExactlyOnceWith('41', 'text');
+    expect(api.uploadInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', image, text);
+    expect(api.submitText).not.toHaveBeenCalled();
+    expect(page.get('.connected-text-messages').text()).toContain(answer.content);
+    expect(page.get('.connected-text-messages').text()).toContain(photoReply.content);
+    expect(page.get('textarea').element.value).toBe('');
+  });
+
+  it('keeps an unsent chapter draft when leaving the photo preview', async () => {
+    const text = '我还想讲讲师傅。';
+    sessionStorage.setItem('manji.connected.draft.41', JSON.stringify({ owner: 'owner-a', text }));
+    const page = open('?chapter_id=3&topic_id=12&session_id=41'); await flushPromises();
+    await page.get('[data-testid="start-photo-interview"]').trigger('click');
+    await returnPhoto(page.get('[data-testid="photo-input"]'), file());
+    expect(page.find('[data-testid="photo-voice"]').exists()).toBe(true);
+    await page.get('.photo-start header button').trigger('click');
+    await resume(page);
+    expect(page.get('textarea').element.value).toBe(text);
+    expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
+  });
+
+  it('continues an awaiting_photo session and retries only the failed reply', async () => {
+    api.getInterview.mockResolvedValue(session([], { status: 'awaiting_photo', resume_mode: 'voice' }));
+    const page = open('?session_id=41'); await flushPromises();
+    await page.get('[data-testid="start-photo-interview"]').trigger('click');
+    await returnPhoto(page.get('[data-testid="photo-input"]'), file());
+    await page.get('[data-testid="photo-text"]').trigger('click');
+    await page.get('textarea').setValue('外婆家。');
+    const saved = photoMessage('外婆家。');
+    api.uploadInterviewPhoto.mockImplementationOnce(async () => {
+      api.getInterview.mockResolvedValue(session([saved], { status: 'reply_pending' }));
+      throw new Error('回复失败');
+    });
+    await page.get('[data-testid="send-first-photo"]').trigger('click'); await flushPromises();
+    expect(api.startInterview).not.toHaveBeenCalled();
+    expect(api.updateInterviewMode).toHaveBeenCalledExactlyOnceWith('41', 'text');
+    api.getInterview.mockResolvedValue(session([saved, photoReply], { status: 'interview_replied' }));
+    await page.get('[data-testid="retry-reply"]').trigger('click'); await flushPromises();
+    expect(api.retryInterview).toHaveBeenCalledExactlyOnceWith('41');
+    expect(api.uploadInterviewPhoto).toHaveBeenCalledTimes(1);
+    expect(page.get('.connected-text-messages').text()).toContain(photoReply.content);
+  });
+
+  it('keeps the chat attachment next to send and the finish action in the header', async () => {
     api.getInterview.mockResolvedValue(session([opening, answer, reply], { status: 'interview_replied' }));
     const page = open(); await flushPromises();
     expect(page.get('[data-testid="interview-entry-choice"]').findAll('button').map(button => button.text()))
-      .toEqual(['语音访谈', '文字访谈']);
+      .toEqual(['语音讲述', '文字讲述', '上传照片讲述']);
     expect(page.find('.is-text-screen').exists()).toBe(false);
     expect(page.find('[data-testid="upload-photo"]').exists()).toBe(false);
     await resume(page);
@@ -677,9 +802,11 @@ describe('connected text photo messages', () => {
     const messages = page.findAll('[data-testid="message"]');
     expect(messages[0].classes()).toContain('is-assistant');
     expect(messages[1].classes()).toContain('is-user');
-    expect(messages[1].text()).toContain('已保存');
-    expect(page.get('textarea').attributes('rows')).toBe('3');
-    expect(page.get('[data-testid="upload-photo"]').text()).toBe('上传图片');
+    expect(messages[1].text()).toBe(answer.content);
+    expect(page.get('header [data-testid="finish-interview"]').text()).toBe('结束并整理');
+    expect(page.get('textarea').attributes('rows')).toBe('2');
+    expect(page.get('.connected-text-tools [data-testid="upload-photo"]').text()).toBe('加照片');
+    expect(page.get('.connected-text-tools [data-testid="send-answer"]').text()).toBe('发送');
     expect(page.find('[data-testid="pause-interview"]').exists()).toBe(false);
     expect(page.find('[data-testid="switch-interview-mode"]').exists()).toBe(false);
     expect(page.get('[data-testid="send-answer"]').element.disabled).toBe(true);
@@ -693,6 +820,7 @@ describe('connected text photo messages', () => {
     const page = open('?session_id=41'); await resume(page);
     const image = file(); await choosePhoto(page, image);
     const previewUrl = page.get('[data-testid="selected-photo"] img').attributes('src');
+    expect(page.get('[data-testid="upload-photo"]').text()).toBe('换一张');
     expect(page.get('[data-testid="selected-photo"]').text()).toContain(image.name);
     expect(page.get('[data-testid="finish-interview"]').element.disabled).toBe(true);
     expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
@@ -701,6 +829,7 @@ describe('connected text photo messages', () => {
     const pending = deferred(); api.uploadInterviewPhoto.mockReturnValueOnce(pending.promise);
     await page.get('[data-testid="send-answer"]').trigger('click');
     expect(api.uploadInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', image, caption);
+    expect(page.get('.photo-progress').text()).toBe('正在与小暖分享这张照片');
     expect(page.get('[data-testid="send-answer"]').element.disabled).toBe(true);
     expect(page.get('[data-testid="upload-photo"]').element.disabled).toBe(true);
     await page.get('[data-testid="send-answer"]').trigger('click');

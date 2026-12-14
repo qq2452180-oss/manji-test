@@ -7,6 +7,11 @@ import json
 from langchain_core.messages import AIMessage, BaseMessage
 
 
+def is_photo_context(message: BaseMessage) -> bool:
+    """识别只存背景的内部记录。语音照片正文也可能为空，不能按空字符串过滤。"""
+    return isinstance(message, AIMessage) and message.additional_kwargs.get("kind") == "photo_context"
+
+
 def saved_interview_plan(messages: Sequence[BaseMessage]) -> dict | None:
     """读取首条助手消息中的规划；旧会话没有规划时沿用原访谈背景。"""
     opening = next((message for message in messages if isinstance(message, AIMessage)), None)

@@ -38,8 +38,11 @@ class HomeService:
         if interview is not None:
             preview = next((
                 message["data"]["content"] for message in reversed(interview["context"])
-                if message["type"] == "ai"
+                if message["type"] == "ai" and message["data"]["content"]
             ), "")
+            # 已收到照片，但还没有可展示的问题。只补首页提示，不往对话里插入消息。
+            if not preview and interview["context"][-1]["data"].get("additional_kwargs", {}).get("media_ids"):
+                preview = "照片已保存，继续讲述"
             unfinished = {
                 "session_id": str(interview["id"]),
                 "resume_mode": interview.get("resume_mode"),

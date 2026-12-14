@@ -3,6 +3,8 @@
 import psycopg
 from psycopg.rows import dict_row
 
+from ..session_visibility import VISIBLE_SESSION
+
 
 TOPIC_SNAPSHOT = """(
     SELECT entry.message #> '{data,additional_kwargs,interview_context,selected_topic}'
@@ -26,7 +28,11 @@ def valid_topic(value: object, chapter_id: int | None = None) -> dict | None:
 def summarize_progress(sessions: list[dict], stories: list[dict], supplements: list[dict]) -> list[dict]:
     """输入按更新时间倒序；已有正文优先，同题旧故事不因近期窗口消失。"""
     by_session = {str(row["session_id"]): row for row in sessions}
-    active = {str(row["story_id"]): row for row in supplements if row["status"] != "completed"}
+    # 补充记录在创建时就已存在，只有对应会话可见才展示继续入口。
+    active = {
+        str(row["story_id"]): row for row in supplements
+        if row["status"] != "completed" and str(row["source_session_id"]) in by_session
+    }
     progress = {}
     for story in stories:
         source = by_session.get(str(story["source_session_id"]))
@@ -67,6 +73,7 @@ class TopicProgressRepository:
             sessions = connection.execute(
                 f"SELECT session.id AS session_id, session.finish_time, {TOPIC_SNAPSHOT} AS selected_topic "
                 "FROM interview_sessions AS session WHERE session.user_id = %s "
+                f"AND {VISIBLE_SESSION} "
                 "ORDER BY session.update_time DESC, session.id DESC", (user_id,),
             ).fetchall()
             stories = connection.execute(

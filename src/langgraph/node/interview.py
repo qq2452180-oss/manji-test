@@ -14,7 +14,7 @@ from .opening_context import (
     validate_opening_context,
 )
 from .interview_context import (
-    interview_context_data, planning_context_data, saved_interview_context, saved_interview_plan,
+    interview_context_data, is_photo_context, planning_context_data, saved_interview_context, saved_interview_plan,
 )
 
 
@@ -28,6 +28,15 @@ def interview_node(state: WorkflowState) -> WorkflowState:
         metadata["opening_context"] = context
         interview_context = deepcopy(state.get("interview_context", {}))
         metadata["interview_context"] = interview_context
+        if state.get("entry_source") == "photo":
+            # 这里只建会话。沿用第一条消息保存话题、记忆和原故事，正文留空。
+            # 语音在传图并接通后由已有语音服务发送图片和预录触发音。
+            # 文字在图文一起提交后才调用千问。现在提前返回，跳过普通首问。
+            initial = AIMessage(
+                id=next_message_id(messages), content="",
+                additional_kwargs={**metadata, "kind": "photo_context"},
+            )
+            return {"opening_text": "", "messages": [initial]}
         background = [("system", opening_context_data(context))]
     else:
         interview_context = saved_interview_context(messages)
@@ -42,6 +51,9 @@ def interview_node(state: WorkflowState) -> WorkflowState:
         background.append(("system", interview_context_data(interview_context)))
     history = []
     for message in messages:
+        # 上面已经读过会话背景。这里仅组装真实对话，不给千问多发一句空的助手回复。
+        if is_photo_context(message):
+            continue
         if isinstance(message, HumanMessage) and message.additional_kwargs.get("media_ids"):
             # 切换到文字访谈后也只沿用用户写下的说明，不把语音照片发给千问。
             if "voice_photo_pending" in message.additional_kwargs:

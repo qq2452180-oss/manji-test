@@ -710,3 +710,58 @@ def test_unmatched_canceled_does_not_create_a_pending_turn():
     turns = Turns("dialog", "opening")
     assert turns.response({"type": "response.canceled", "question_id": "ghost"}) is None
     assert not turns.pending
+
+
+def test_photo_entry_uses_recorded_trigger_before_any_microphone_audio(voice):
+    # 从创建照片会话开始计数，避免漏掉普通首问误调千问。
+    started = voice.client.post("/api/interviews", json={"entry_source": "photo", "resume_mode": "voice"})
+    assert started.status_code == 201 and started.json()["status"] == "awaiting_photo"
+    path = "/api/interviews/" + started.json()["session_id"]
+    voice.flow.media.read_voice_frame.return_value = b"jpeg"
+    form = {"files": {"photo": ("a.png", b"photo", "image/png")}, "data": {"first_turn": "true"}}
+    result = voice.client.post(path + "/photos", **form)
+    assert result.status_code == 201 and result.json()["status"] == "voice_photo_saved"
+    # 重复首传不能把同一张照片当成新一轮输入。
+    assert voice.client.post(path + "/photos", **form).status_code == 409
+    voice.flow.media.upload.assert_called_once()
+    assert voice.provider.connections == 0
+
+    # 模拟 Seed 只在收到触发音后回复。浏览器只发 start，不发任何麦克风帧。
+    question = "这棵树让您想起了什么？"
+    voice.provider.on_trigger = [
+        event(ASR + "completed", item_id="photo", transcript="我发送了一张图片"),
+        event("response.created", question_id="photo"),
+        event("response.output_audio.started", response_id="r1"),
+        event("response.output_text.done", response_id="r1", text=question),
+        event("response.output_audio.delta", delta=base64.b64encode(SOUND).decode()),
+        event("response.output_audio.done", response_id="r1"),
+    ]
+    url = "wss://manji.example" + path + "/voice/ws"
+    with voice.client.websocket_connect(url, headers={"Origin": ORIGIN}) as ws:
+        ws.send_json(event("start", token="test-member"))
+        assert ws.receive_json() == event("ready", photo=True, opening=True)
+        frames = receive_through(ws, "turn.saved")
+        assert SOUND in frames
+        assert [m["text"] for m in frames if isinstance(m, dict) and "text" in m] == [question]
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+
+    assert voice.provider.photo_inputs == [b"jpeg", "trigger"]
+    assert not voice.provider.audio and not voice.provider.greetings
+    photo, reply = voice.client.get(path).json()["messages"]
+    assert photo["role"] == "user" and photo["content"] == "" and photo["image_ids"]
+    assert reply["role"] == "assistant" and reply["content"] == question
+    voice.flow.model.assert_not_called()
+
+
+def test_voice_before_first_photo_never_connects_to_seed(voice):
+    started = voice.client.post("/api/interviews", json={"entry_source": "photo", "resume_mode": "voice"})
+    path = "/api/interviews/" + started.json()["session_id"]
+    url = "wss://manji.example" + path + "/voice/ws"
+    with voice.client.websocket_connect(url, headers={"Origin": ORIGIN}) as ws:
+        ws.send_json(event("start", token="test-member"))
+        error = ws.receive_json()
+        assert error["type"] == "error" and error["status"] == 409
+    assert voice.provider.connections == 0
+    assert voice.client.get(path).json()["status"] == "awaiting_photo"
+    voice.flow.model.assert_not_called()

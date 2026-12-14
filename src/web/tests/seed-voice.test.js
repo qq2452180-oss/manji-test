@@ -89,9 +89,9 @@ describe('浏览器实时语音连接', () => {
     socket.event({ type: 'ready' });
     await ready;
     expect(input.connect).toHaveBeenCalledWith(capture);
-    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    capture.port.onmessage({ data: { pcm, level: 0.3, playbackLevel: 0 } });
     expect(socket.send).toHaveBeenLastCalledWith(pcm);
-    expect(onAudioLevel).toHaveBeenLastCalledWith(0.3);
+    expect(onAudioLevel).toHaveBeenLastCalledWith(0.3, 0);
     expect(onEvent).toHaveBeenCalledWith({ type: 'ready' });
   });
 
@@ -142,10 +142,12 @@ describe('浏览器实时语音连接', () => {
     expect(onAudioLevel).not.toHaveBeenCalled();
     socket.event({ type: 'speaking' });
     socket.onmessage({ data: new ArrayBuffer(960) });
-    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    capture.port.onmessage({ data: { pcm, level: 0.3, playbackLevel: 0.12 } });
     expect(socket.send).toHaveBeenCalledTimes(sent);
+    expect(onAudioLevel).toHaveBeenLastCalledWith(0, 0.12);
     sources[0].onended();
-    capture.port.onmessage({ data: { pcm, level: 0.3 } });
+    capture.port.onmessage({ data: { pcm, level: 0.3, playbackLevel: 0 } });
+    expect(onAudioLevel).toHaveBeenLastCalledWith(0.3, 0);
     expect(socket.send).toHaveBeenCalledTimes(sent + 1);
     expect(socket.send).toHaveBeenLastCalledWith(pcm);
   });
@@ -402,7 +404,7 @@ describe('浏览器实时语音连接', () => {
   });
 });
 
-it.each([44100, 48000])('采音工作线程在 %d Hz 跨渲染块生成 20ms 的小端 PCM 帧', deviceRate => {
+function captureFrames(deviceRate) {
   const worklet = readFileSync('src/lib/seed-voice-capture.js', 'utf8');
   let Processor;
   runInNewContext(worklet, {
@@ -411,6 +413,21 @@ it.each([44100, 48000])('采音工作线程在 %d Hz 跨渲染块生成 20ms 的
   const node = new Processor();
   const frames = [];
   node.port.postMessage = frame => frames.push(frame);
+  return { node, frames };
+}
+
+it('采音工作线程按实际放音计算独立的音量，播放参考断开后归零', () => {
+  const { node, frames } = captureFrames(48000);
+  const mic = new Float32Array(960).fill(0.125);
+  const playback = new Float32Array(960).fill(0.25).fill(-0.25, 480);
+  node.process([[mic], [playback]]);
+  node.process([[mic]]);
+  expect(frames[0]).toMatchObject({ level: 0.125, playbackLevel: 0.25 });
+  expect(frames[1]).toMatchObject({ level: 0.125, playbackLevel: 0 });
+});
+
+it.each([44100, 48000])('采音工作线程在 %d Hz 跨渲染块生成 20ms 的小端 PCM 帧', deviceRate => {
+  const { node, frames } = captureFrames(deviceRate);
   const samples = new Float32Array(deviceRate / 10).fill(-0.5);
   for (let i = 0; i < samples.length; i += 128) node.process([[samples.subarray(i, i + 128)]]);
   expect(frames).toHaveLength(5);

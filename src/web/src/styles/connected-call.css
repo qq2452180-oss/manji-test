@@ -1,45 +1,31 @@
-.connected-interview-entry-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width:100%; }
-.connected-interview-entry-actions .prototype-interview-action { min-height:56px; padding:12px 10px; font-size:calc(16px * var(--manji-text-scale,1)); }
-.connected-interview-entry-actions .is-text-entry { border:1px solid var(--prototype-rule); background:transparent; }
-.connected-interview-entry-actions .is-text-entry:hover:not(:disabled) { background:var(--prototype-action); }
-.connected-interview-entry-actions button:disabled { opacity:.45; }
+.connected-interview-entry-actions {
+  width:min(100%,420px); margin-inline:auto; overflow:hidden; border-radius:21px;
+  background:#fffdf8; box-shadow:0 3px 18px #583f1f08,0 0 0 1px #4a331a14;
+}
+.prototype-interview-topic .connected-interview-entry-actions { margin-top:clamp(36px,12vw,56px); }
+.prototype-interview-actions:has(.connected-interview-entry-actions) { width:min(100%,420px); }
+.photo-interview { width:min(100%,460px); margin-inline:auto; }
+.photo-interview:has(.enlarged) { width:100%; }
 .connected-interview-choice { display:flex; flex:1; flex-direction:column; align-items:center; justify-content:center; padding:32px 0 clamp(48px,10dvh,90px); }
 .connected-interview-choice-copy { width:min(100%,480px); margin-bottom:44px; text-align:center; }
 .connected-interview-choice-copy h1 { margin:0; font-size:calc(36px * var(--manji-text-scale,1)); font-weight:600; line-height:1.45; letter-spacing:.03em; overflow-wrap:anywhere; text-wrap:balance; }
 .connected-interview-choice-copy p { max-width:28em; margin:18px auto 0; color:var(--prototype-muted); font-size:calc(16px * var(--manji-text-scale,1)); line-height:1.9; white-space:pre-wrap; overflow-wrap:anywhere; text-wrap:balance; }
-.connected-interview-choice-buttons { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; width:min(100%,480px); }
-.connected-interview-choice-button { display:flex; align-items:center; justify-content:center; gap:12px; min-width:0; min-height:72px; padding:20px 24px; border:1px solid transparent; border-radius:12px; background:var(--prototype-action); color:var(--prototype-ink); font:inherit; font-size:calc(19px * var(--manji-text-scale,1)); line-height:1.5; cursor:pointer; transition:background .18s ease,border-color .18s ease; }
-.connected-interview-choice-button svg { flex:none; width:24px; height:24px; }
-.connected-interview-choice-button.is-text-entry { border-color:rgba(98,86,75,.28); background:transparent; }
-.connected-interview-choice-button:hover:not(:disabled) { background:var(--prototype-action-hover); }
-.connected-interview-choice-button.is-text-entry:hover:not(:disabled) { background:rgba(233,223,206,.5); border-color:rgba(98,86,75,.4); }
-.connected-interview-choice-button:disabled { opacity:.45; cursor:default; }
 .connected-interview-choice-error { width:min(100%,480px); margin-top:20px; text-align:center; }
 .connected-interview-choice-error .prototype-interview-error { margin:0; }
 #app > main.prototype-interview.is-call-screen { max-width:760px; padding-bottom:calc(28px + env(safe-area-inset-bottom)); }
 .is-call-screen .prototype-interview-header { min-height:72px; }
-.is-call-screen .connected-voice { flex:1; gap:32px; min-height:370px; padding:24px 0 32px; }
+.is-call-screen .connected-voice { flex:1; gap:6px; min-height:370px; padding:24px 0 32px; }
 .is-call-screen .connected-call-identity { text-align:center; }
 .is-call-screen .connected-call-identity h1 { margin:0; font-size:calc(32px * var(--manji-text-scale,1)); font-weight:550; line-height:1.4; letter-spacing:.08em; }
-.is-call-screen .connected-call-status { display:flex; align-items:center; justify-content:center; gap:7px; margin:10px 0 0; color:var(--prototype-muted); font-size:calc(13px * var(--manji-text-scale,1)); line-height:1.5; }
-.is-call-screen .connected-call-status::before { content:''; width:5px; height:5px; border-radius:50%; background:#9caa8d; }
-.is-call-screen:has(.voice-ring.is-connecting) .connected-call-status::before { background:#bc9c65; }
-.is-call-screen:has(.voice-ring.is-paused) .connected-call-status::before { background:#b9b0a4; }
-.is-call-screen .voice-ring { --ring-size:216px; width:min(100%,var(--ring-size)); height:auto; aspect-ratio:1; margin:8px auto; }
-.is-call-screen .voice-ring .ring { border:2px solid #bc9c65; transition:transform .18s ease-out,opacity .25s ease; }
-.is-call-screen .voice-ring .r1 { opacity:.36; }
-.is-call-screen .voice-ring .r2 { inset:10%; opacity:.46; }
-.is-call-screen .voice-ring .r3 { inset:20%; opacity:.6; background:rgba(228,212,180,.22); }
-.is-call-screen .voice-ring .ring-center { color:#9b7d4b; }
-.is-call-screen .voice-ring .ring-center svg { width:18%; height:18%; }
-.is-call-screen .voice-ring.is-listening .r1 { transform:scale(calc(1 + var(--voice-activity,0) * .09)); }
-.is-call-screen .voice-ring.is-listening .r2 { transform:scale(calc(1 + var(--voice-activity,0) * .05)); }
-.is-call-screen .voice-ring.is-speaking .r1,
-.is-call-screen .voice-ring.is-thinking .r1,
-.is-call-screen .voice-ring.is-connecting .r1 { animation:connected-call-breathe 3.2s ease-in-out infinite; }
-.is-call-screen .voice-ring.is-speaking .r2 { animation:connected-call-breathe 3.2s .3s ease-in-out infinite; }
-.is-call-screen .voice-ring.is-paused .ring { opacity:.2; }
-.is-call-screen .connected-call-caption { display:grid; place-items:center; width:min(100%,470px); min-height:84px; text-align:center; }
+.is-call-screen .connected-call-status { display:flex; align-items:center; justify-content:center; gap:7px; margin:6px 0 0; color:var(--prototype-muted); font-size:calc(16px * var(--manji-text-scale,1)); line-height:1.5; }
+.is-call-screen .connected-call-status svg { width:1.1em; height:1.1em; stroke:currentColor; stroke-width:1.9; fill:none; stroke-linecap:round; stroke-linejoin:round; }
+.is-call-screen .connected-voice:has(.is-listening) .connected-call-status { color:#885d1e; }
+.is-call-screen .connected-voice:has(.is-speaking) .connected-call-status { color:#a45419; }
+.is-call-screen .voice-ring { width:min(100%,clamp(220px,38dvh,320px)); height:auto; aspect-ratio:1; }
+.is-call-screen .voice-ring canvas { display:block; width:100%; height:100%; pointer-events:none; }
+.is-call-screen .voice-ring .ring-center { color:#885d1e; }
+.is-call-screen .voice-ring .ring-center > svg { width:13%; height:13%; }
+.is-call-screen .connected-call-caption { display:grid; place-items:center; width:min(100%,470px); min-height:calc(74px * var(--manji-text-scale,1)); text-align:center; }
 .is-call-screen .connected-call-caption p { margin:0; color:var(--prototype-ink); font-size:calc(20px * var(--manji-text-scale,1)); line-height:1.85; white-space:normal; text-wrap:balance; overflow-wrap:anywhere; }
 .is-call-screen .connected-call-actions { gap:14px; width:min(100%,400px); padding-top:12px; }
 .is-call-screen .connected-call-controls { display:flex; justify-content:center; align-items:flex-start; gap:56px; width:100%; }
@@ -65,30 +51,23 @@
 .connected-call-summary-actions { display:grid; gap:8px; }
 .connected-call-summary button:disabled { opacity:.45; cursor:default; }
 .connected-call-summary button:focus-visible { outline:2px solid var(--prototype-gold); outline-offset:3px; }
-@keyframes connected-call-breathe { 0%,100% { transform:scale(1); opacity:.25; } 50% { transform:scale(1.055); opacity:.4; } }
 @media (max-width:759px) {
+  .prototype-interview-topic h1.chapter-entry-title { font-size:min(7.9vw,calc(30px * var(--manji-text-scale,1))); }
   .connected-interview-choice-copy { width:min(100%,320px); margin-bottom:36px; }
   .connected-interview-choice-copy h1 { font-size:calc(30px * var(--manji-text-scale,1)); line-height:1.5; }
   .connected-interview-choice-copy p { margin-top:16px; }
-  .connected-interview-choice-buttons { grid-template-columns:1fr; gap:16px; width:min(100%,320px); }
-  .connected-interview-choice-button { min-height:64px; padding:18px 24px; font-size:calc(18px * var(--manji-text-scale,1)); }
   #app > main.prototype-interview.is-call-screen { padding-right:24px; padding-left:24px; }
   .is-call-screen .prototype-interview-header { min-height:64px; }
-  .is-call-screen .connected-voice { gap:28px; min-height:350px; padding-top:12px; }
+  .is-call-screen .connected-voice { gap:2px; min-height:350px; padding-top:12px; }
   .is-call-screen .connected-call-identity h1 { font-size:calc(30px * var(--manji-text-scale,1)); }
-  .is-call-screen .voice-ring { --ring-size:200px; }
-  .is-call-screen .connected-call-caption { min-height:76px; }
 }
 @media (max-height:680px) {
   .connected-interview-choice { padding-top:20px; padding-bottom:32px; }
   .connected-interview-choice-copy { margin-bottom:28px; }
-  .is-call-screen .connected-voice { gap:20px; min-height:300px; padding-top:4px; padding-bottom:16px; }
-  .is-call-screen .voice-ring { --ring-size:168px; margin:0 auto; }
+  .is-call-screen .connected-voice { gap:0; min-height:300px; padding-top:4px; padding-bottom:16px; }
   .is-call-screen .connected-call-caption { min-height:50px; }
   .is-call-screen .connected-call-actions { gap:6px; padding-top:4px; }
 }
 @media (prefers-reduced-motion:reduce) {
-  .connected-interview-choice-button { transition:none; }
-  .is-call-screen .voice-ring .ring { animation:none !important; transition:none; transform:none !important; }
   .is-call-screen .connected-call-button { transition:none; }
 }

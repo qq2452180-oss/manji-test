@@ -10,7 +10,9 @@ from langgraph.graph.state import CompiledStateGraph
 import psycopg
 
 from ...langgraph.state import WorkflowState
-from ...langgraph.node.interview_context import saved_interview_context, saved_interview_plan, is_global_interview
+from ...langgraph.node.interview_context import (
+    is_global_interview, is_photo_context, saved_interview_context, saved_interview_plan,
+)
 from ...common.dialogue.message_ids import messages_from_context, messages_to_context
 from ..media import MediaService
 from ..media.errors import MediaError
@@ -170,7 +172,10 @@ class InterviewSessionManager:
         if interview_context is not None:
             state["interview_context"] = interview_context
         if user_messages:
-            latest_assistant = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
+            # 服务重启时，照片可能已保存但助手尚未提问。不要把内部记录恢复成首问。
+            latest_assistant = next((
+                m for m in reversed(messages) if isinstance(m, AIMessage) and not is_photo_context(m)
+            ), None)
             if latest_assistant is not None:
                 state["assistant_text"] = latest_assistant.content
             if not state["interview_finished"]:
@@ -266,7 +271,7 @@ def graph_config(session_id: str) -> dict:
 
 
 def serialize_messages(state: WorkflowState) -> list[dict]:
-    """仅用于接口展示：图中的消息转成四字段格式，图片只保留 ID。"""
+    """只向页面返回真实对话。隐藏内部记录，保留正文为空但带图片的用户消息。"""
     return [
         {
             "id": message.id,
@@ -274,5 +279,5 @@ def serialize_messages(state: WorkflowState) -> list[dict]:
             "content": message.content,
             "image_ids": message.additional_kwargs.get("media_ids", []),
         }
-        for message in state["messages"]
+        for message in state["messages"] if not is_photo_context(message)
     ]

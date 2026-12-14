@@ -4,6 +4,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from ..session_visibility import VISIBLE_SESSION
+
 
 class InterviewSessionRepository:
     def __init__(self, database_url: str) -> None:
@@ -70,7 +72,7 @@ class InterviewSessionRepository:
                 "LEFT JOIN LATERAL (SELECT id, chapter_id, profile_processed, life_event_processed, summary FROM story "
                 "WHERE user_id = session.user_id AND source_session_id = session.id::text "
                 "ORDER BY id DESC LIMIT 1) AS latest_story ON TRUE "
-                "WHERE session.user_id = %s AND session.context <> '[]'::jsonb AND ("
+                f"WHERE session.user_id = %s AND session.context <> '[]'::jsonb AND {VISIBLE_SESSION} AND ("
                 "session.finish_time IS NULL OR CASE WHEN revision.id IS NOT NULL THEN revision.status <> 'completed' "
                 "ELSE latest_story.id IS NULL OR (latest_story.chapter_id IS NULL AND NOT COALESCE(("
                 "SELECT entry.message #>> '{data,additional_kwargs,interview_context,interview_scope}' "

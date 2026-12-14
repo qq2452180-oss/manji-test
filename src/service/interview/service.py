@@ -1,16 +1,18 @@
 """接收访谈请求并调用图；会话保存与恢复交给 InterviewSessionManager。"""
 
 from copy import deepcopy
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 from langgraph.graph.state import CompiledStateGraph
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 import psycopg
 
 from ...langgraph.state import OpeningContext, WorkflowState
 from ...common.dialogue.message_ids import next_message_id
 from ...langgraph.llm.qwen import ModelAccountUnavailableError, qwen_timeout_limit
-from ...langgraph.node.interview_context import interview_chapter_id, saved_interview_context, is_global_interview
+from ...langgraph.node.interview_context import (
+    interview_chapter_id, is_global_interview, is_photo_context, saved_interview_context,
+)
 from ...langgraph.node.writing import build_writing_materials
 from ..catalog import CatalogError, CatalogService
 from ..media import MediaService
@@ -55,14 +57,16 @@ class InterviewService:
 
     def start(
         self, user_id: int, resume_mode: ResumeMode | None = None, *, topic_id: int | None = None,
-        target_story_id: int | None = None,
+        target_story_id: int | None = None, entry_source: Literal["photo"] | None = None,
     ) -> dict:
         """读取本人历史，创建会话并保存开场，等待页面提交输入。"""
         validate_resume_mode(resume_mode, allow_none=True)
+        if entry_source == "photo" and resume_mode not in ("voice", "text"):
+            raise InterviewError("照片开场需要指定语音或文字", 422)
         if target_story_id is not None:
             if topic_id is None:
                 raise InterviewError("补充故事需要原故事的话题", 422)
-            return self._start_supplement(user_id, target_story_id, topic_id, resume_mode)
+            return self._start_supplement(user_id, target_story_id, topic_id, resume_mode, entry_source)
         try:
             selected_topic = load_selected_topic(
                 topic_id, catalog=self._catalog, user_id=user_id,
@@ -72,6 +76,7 @@ class InterviewService:
         except ValueError as exc:
             raise InterviewError(str(exc), 422) from exc
         start_context = self._load_start_context(user_id, global_interview=selected_topic is None)
+        start_context["entry_source"] = entry_source
         start_context["interview_context"]["selected_topic"] = selected_topic
         if selected_topic is None:
             # Save an explicit scope so new global sessions remain distinct from old topicless records.
@@ -98,7 +103,7 @@ class InterviewService:
             self._session_manager.save(session_id)
         return {**_build_session_response(session_id, state), "resume_mode": resume_mode}
 
-    def _start_supplement(self, user_id, story_id, topic_id, resume_mode):
+    def _start_supplement(self, user_id, story_id, topic_id, resume_mode, entry_source):
         try:
             revision, topic = self._stories.start_supplement(user_id, story_id, topic_id, resume_mode)
         except LookupError as exc:
@@ -117,8 +122,20 @@ class InterviewService:
                 self._session_manager.register(session_id, user_id, resume_mode=record['resume_mode'])
         with self.sessions[session_id]['lock']:
             state = self.graph.get_state(graph_config(session_id)).values
-            if not state.get('messages'):
+            messages = state.get("messages", [])
+            # 同一篇故事只保留一条进行中的补充。尚未传图时，允许重新选择讲述方式。
+            waiting = len(messages) == 1 and is_photo_context(messages[0])
+            if waiting:
+                self._session_manager.require_saved(session_id)
+                if resume_mode and resume_mode != self.sessions[session_id]["resume_mode"]:
+                    self._set_mode_locked(user_id, session_id, resume_mode)
+
+            if not messages or (waiting and entry_source is None):
                 start_context = self._session_manager.supplement_context(user_id, revision, topic)
+                start_context["entry_source"] = entry_source
+                if waiting:
+                    # 改走普通入口时，只移除这一条内部背景，让原访谈节点正常生成首问。
+                    start_context["messages"] = [RemoveMessage(id=messages[0].id)]
                 try:
                     state = self.graph.invoke({
                         'user_id': user_id, 'source_session_id': session_id,
@@ -164,11 +181,10 @@ class InterviewService:
             next_node = snapshot.next[0] if snapshot.next else result.get("next_node")
             voice_active = self.sessions[session_id].get("seed_voice_active", False)
             if next_node == "interview":
-                if not snapshot.values.get("messages") or has_pending_input(snapshot.values):
-                    # 通话中正在生成的回答无需重试。断线之后才提示恢复已存的转写。
-                    result["status"] = "voice_reply_in_progress" if voice_active else "reply_pending"
-                else:
-                    next_node = None
+                # 通话中正在生成的回答无需重试。断线后保留待回复状态。
+                next_node = result["next_node"]
+                if voice_active and result["status"] == "reply_pending":
+                    result["status"] = "voice_reply_in_progress"
             return {
                 **result,
                 "resume_mode": self.sessions[session_id]["resume_mode"],
@@ -181,14 +197,14 @@ class InterviewService:
     def resume(self, user_id: int, session_id: str) -> dict:
         """保留原问答，重新读取并替换画像、事件索引和故事资料。"""
         with self._session_manager.available_for_input(session_id, user_id):
-            self._require_voice_ready(session_id)
+            # 刷新背景不会接通语音，选图期间仍可使用。
+            state = self._require_input_ready(session_id)
             try:
                 latest = deepcopy(self._memory_inputs.build(user_id))
             except psycopg.Error as exc:
                 raise InterviewError("访谈记忆读取失败，请重试", 503, session_id) from exc
 
             config = graph_config(session_id)
-            state = self.graph.get_state(config).values
             opening = deepcopy(next(message for message in state["messages"] if isinstance(message, AIMessage)))
             context = opening.additional_kwargs.get("interview_context") or {}
             context["user_profile"] = latest["user_profile"]
@@ -207,22 +223,30 @@ class InterviewService:
         """保存用户明确选择的恢复模式，不修改图状态或触发访谈回复。"""
         validate_resume_mode(resume_mode)
         with self._session_manager.available_for_input(session_id, user_id):
-            self._require_voice_ready(session_id)
-            try:
-                record = self._repository.update_mode(user_id, int(session_id), resume_mode)
-            except psycopg.Error as exc:
-                raise InterviewError("聊天模式保存失败，请重试", 503) from exc
-            if record is None:
-                raise InterviewError("会话不存在或访谈已结束", 409)
-            self.sessions[session_id]["resume_mode"] = record["resume_mode"]
-            return {"session_id": session_id, "resume_mode": record["resume_mode"]}
+            state = self._require_input_ready(session_id)
+            # 首图发送前允许改用打字或语音，旧会话仍兼容历史模式 photo。
+            if is_photo_context(state["messages"][-1]) and resume_mode not in ("voice", "text"):
+                raise InterviewError("照片开场需要指定语音或文字", 422, session_id)
+            return self._set_mode_locked(user_id, session_id, resume_mode)
+
+    def _set_mode_locked(self, user_id: int, session_id: str, resume_mode: ResumeMode) -> dict:
+        """两处调用都已持有会话锁，复用原来的写库和内存更新逻辑。"""
+        try:
+            record = self._repository.update_mode(user_id, int(session_id), resume_mode)
+        except psycopg.Error as exc:
+            raise InterviewError("聊天模式保存失败，请重试", 503) from exc
+        if record is None:
+            raise InterviewError("会话不存在或访谈已结束", 409)
+        self.sessions[session_id]["resume_mode"] = record["resume_mode"]
+        return {"session_id": session_id, "resume_mode": record["resume_mode"]}
 
     def upload_photo(
         self, user_id: int, session_id: str, stream: BinaryIO, text: str = "",
+        *, first_turn: bool = False,
     ) -> dict:
-        """暂停语音时只保存照片；其他模式继续由访谈节点生成回复。"""
+        """在原会话锁内完成首传判断和保存，避免两次点击都被当作首图。"""
         with self._session_manager.available_for_input(session_id, user_id):
-            return self._run_interview(session_id, text, photo=stream)
+            return self._run_interview(session_id, text, photo=stream, first_turn=first_turn)
 
     def submit_text(self, user_id: int, session_id: str, text: str) -> dict:
         """提交文字，每次输入执行一轮访谈。"""
@@ -278,7 +302,8 @@ class InterviewService:
             with qwen_timeout_limit(timeout_seconds):
                 return self._run_interview(session_id, text)
 
-    def _require_voice_ready(self, session_id: str) -> None:
+    def _require_input_ready(self, session_id: str) -> WorkflowState:
+        """保留原有的保存、结束和待回复检查，供刷新背景、切换模式和通话共用。"""
         self._session_manager.require_saved(session_id)
         snapshot = self.graph.get_state(graph_config(session_id))
         if snapshot.values.get("interview_finished"):
@@ -286,6 +311,13 @@ class InterviewService:
         if (snapshot.next != ("interview",) or not snapshot.values.get("messages")
                 or has_pending_input(snapshot.values)):
             raise InterviewError("上一轮回复尚未完成，请先挂断并继续处理上一条", 409)
+        return snapshot.values
+
+    def _require_voice_ready(self, session_id: str) -> None:
+        state = self._require_input_ready(session_id)
+        # 首图还没保存时，Seed 拿不到图片。先返回 409，不建立上游通话。
+        if is_photo_context(state["messages"][-1]):
+            raise InterviewError("请先发送照片", 409, session_id)
 
     def retry(self, user_id: int, session_id: str) -> dict:
         """先补存失败的快照；仍有待回复输入时继续生成，不追加用户消息。"""
@@ -399,7 +431,7 @@ class InterviewService:
 
     def _run_interview(
         self, session_id: str, text: str | None = None, *,
-        photo: BinaryIO | None = None,
+        photo: BinaryIO | None = None, first_turn: bool = False,
     ) -> dict:
         """先保存新输入。语音照片到此为止，其余输入和回复重试继续执行访谈节点。"""
         self._session_manager.require_saved(session_id)
@@ -411,24 +443,47 @@ class InterviewService:
 
         update: WorkflowState = {}
         voice_photo = False
+        # text=None 是重试已保存的回复。语音传图时 text=""，仍需执行首次提交检查。
         if text is not None:
-            if snapshot.next != ("interview",) or not state.get("messages") or has_pending_input(state):
+            messages = state.get("messages")
+            if snapshot.next != ("interview",) or not messages or has_pending_input(state):
                 raise InterviewError("本轮回复未完成，请先重试", 409)
+
+            # 客户端声明本次是首传，实际是否还在等首图由服务端最后一条消息决定。
+            waiting = is_photo_context(messages[-1])
+            if first_turn and not waiting:
+                raise InterviewError("首轮已处理，请刷新讲述记录", 409, session_id)
+
+            text = text.strip()
+            mode = self.sessions[session_id]["resume_mode"]
+            if waiting:
+                # 在写文件前检查。普通访谈中途加图仍允许只发一张照片。
+                if photo is None:
+                    raise InterviewError("请先发送照片", 409, session_id)
+                if not first_turn:
+                    raise InterviewError("请从照片入口发送第一张照片", 422, session_id)
+                if mode == "text" and not text:
+                    raise InterviewError("请写下想讲的内容，再发送照片", 422, session_id)
+                if mode == "voice" and text:
+                    raise InterviewError("语音开场只发送照片", 422, session_id)
+
             metadata: dict = {"media_ids": []}
             if photo is not None:
                 user_id = state["user_id"]
-                voice_photo = self.sessions[session_id]["resume_mode"] == "voice"
+                voice_photo = mode == "voice"
                 media_id = self._media.upload(user_id, session_id, photo, voice=voice_photo)
                 metadata["media_ids"] = [media_id]
                 if voice_photo:
+                    # 标记这张照片待 Seed 处理。接通后沿用原来的发图和预录触发音逻辑。
                     metadata["voice_photo_pending"] = True
                 else:
+                    # 按媒体编号准备图片，访谈节点会把图片和文字组装成一条消息。
                     update["image_urls"] = {
                         **state.get("image_urls", {}),
                         media_id: self._session_manager.load_photo_data_url(user_id, session_id, media_id),
                     }
             update["messages"] = [HumanMessage(
-                id=next_message_id(state["messages"]), content=text.strip(), additional_kwargs=metadata,
+                id=next_message_id(messages), content=text, additional_kwargs=metadata,
             )]
 
         try:
@@ -436,7 +491,9 @@ class InterviewService:
                 self.graph.update_state(config, update, as_node="interview")
                 state = self._session_manager.save(session_id)
                 if voice_photo:
+                    # 返回 voice_photo_saved，Web 收到确认后才接通语音。这里不调用千问。
                     return _build_session_response(session_id, state)
+            # 图文首轮只执行一次访谈节点，不再单独提交文字。
             state = self.graph.invoke(None, config)
         except InterviewError:
             raise
@@ -471,7 +528,8 @@ def _build_session_response(session_id: str, state: WorkflowState) -> dict:
         common['target_story_id'] = state['target_story_id']
     if state.get('revision_status') == 'conflict':
         return {**common, 'status': 'revision_conflict', 'next_node': 'writing'}
-    if not state.get("messages"):
+    # 读取会话和重新进入同一篇故事的补充时，都要识别已保存、尚未回复的图文。
+    if not state.get("messages") or (not state.get("interview_finished") and has_pending_input(state)):
         return {**common, "status": "reply_pending", "next_node": "interview"}
     if (
         state.get("interview_finished")
@@ -505,6 +563,9 @@ def _build_session_response(session_id: str, state: WorkflowState) -> dict:
             "next_node": next_node,
         }
     latest = state["messages"][-1]
+    # 背景记录只在创建会话时写入。它仍是最后一条，说明还没收到首图。
+    if is_photo_context(latest):
+        return {**common, "status": "awaiting_photo", "next_node": None}
     if latest.additional_kwargs.get("voice_photo_pending"):
         return {
             **common, "status": "voice_photo_saved", "next_node": None,

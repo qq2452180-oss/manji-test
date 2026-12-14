@@ -220,13 +220,16 @@ export async function saveBirthDecade(birthDecade, occupation = null, gender = n
   }), true);
 }
 
-export async function startInterview(topicId, { targetStoryId, resumeMode = 'text' } = {}) {
+export async function startInterview(topicId, { targetStoryId, resumeMode = 'text', entrySource } = {}) {
   const topic = topicId == null ? null : Number(normalizeId(topicId));
   const target = targetStoryId == null ? null : Number(normalizeId(targetStoryId));
   const identity = await ensureIdentity();
   assertIdentity(identity);
   return normalizeResult(await request('/api/interviews', {
-    method: 'POST', body: { resume_mode: resumeMode, ...(topic ? { topic_id: topic } : {}), ...(target ? { target_story_id: target } : {}) },
+    method: 'POST', body: {
+      resume_mode: resumeMode, ...(entrySource ? { entry_source: entrySource } : {}),
+      ...(topic ? { topic_id: topic } : {}), ...(target ? { target_story_id: target } : {}),
+    },
   }));
 }
 
@@ -291,7 +294,7 @@ export async function submitText(id, text) {
   }));
 }
 
-export async function uploadInterviewPhoto(id, file, text = '') {
+export async function uploadInterviewPhoto(id, file, text = '', { firstTurn = false } = {}) {
   const path = resourcePath('interviews', id, '/photos');
   if (!(file instanceof Blob) || !file.size) {
     throw new ApiError('请选择要发送的照片。', { code: 'PHOTO_REQUIRED' });
@@ -299,6 +302,7 @@ export async function uploadInterviewPhoto(id, file, text = '') {
   const form = new FormData();
   form.append('photo', file, file.name || 'photo');
   form.append('text', text);
+  if (firstTurn) form.append('first_turn', 'true');
   return normalizeResult(await request(path, { method: 'POST', body: form }));
 }
 

@@ -177,13 +177,17 @@ class SeedVoiceCapture extends AudioWorkletProcessor {
         this.samples = 0;
         this.haveReference = false;
         const pcm = new ArrayBuffer(FRAME * 2), frame = new DataView(pcm);
-        let energy = 0;
+        let energy = 0, playbackEnergy = 0;
         for (let j = 0; j < FRAME; j++) {
           const v = Math.max(-1, Math.min(1, this.mic[j]));
           frame.setInt16(j * 2, Math.round(v * (v < 0 ? 32768 : 32767)), true);
           energy += v * v;
+          playbackEnergy += this.reference[j] * this.reference[j];
         }
-        this.port.postMessage({ pcm, level: Math.sqrt(energy / FRAME) }, [pcm]);
+        // 复用此刻实际播放的回声参考，避免年轮跟着提前到达的音频分片跳动。
+        this.port.postMessage({
+          pcm, level: Math.sqrt(energy / FRAME), playbackLevel: Math.sqrt(playbackEnergy / FRAME),
+        }, [pcm]);
       }
     }
     // The output remains silent; only the transferred microphone PCM leaves this node.

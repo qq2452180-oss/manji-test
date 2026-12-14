@@ -195,11 +195,11 @@ describe('connected voice entrance', () => {
   it('opens voice for the selected interview on Start and shows live captions', async () => {
     const page = open(); await flushPromises();
     expect(page.get('[data-testid="interview-entry-choice"]').findAll('button').map(button => button.text()))
-      .toEqual(['语音访谈', '文字访谈']);
+      .toEqual(['语音讲述', '文字讲述', '上传照片讲述']);
     expect(page.get('.prototype-interview-back').text()).toBe('返回访谈首页');
-    expect(page.get('main').findAll('button')).toHaveLength(2);
+    expect(page.get('main').findAll('button')).toHaveLength(3);
     expect(summaryOpen(page)).toBe(false);
-    expect(page.get('h1').text()).toBe(topic.title);
+    expect(page.get('h1').text()).toBe('直接和小暖讲述您的经历');
     expect(page.find('textarea').exists()).toBe(false);
     expect(page.find('[data-testid="finish-interview"]').exists()).toBe(false);
     expect(media.prepare).not.toHaveBeenCalled();
@@ -223,6 +223,11 @@ describe('connected voice entrance', () => {
     await flushPromises();
     expect(page.get('[data-testid="voice-call"]').text()).toContain(reply.content);
     expect(page.find('.voice-ring.is-speaking').exists()).toBe(true);
+    expect(page.get('.connected-call-status').text()).toBe('正在说话');
+    expect(page.find('.voice-ring canvas').exists()).toBe(true);
+    media.options.onEvent({ type: 'listening' }); await flushPromises();
+    expect(page.get('.connected-call-status').text()).toBe('在听您讲');
+    expect(page.find('.voice-ring.is-listening .ring-center > svg').exists()).toBe(true);
   });
 
   it('pauses and reconnects the same voice interview without offering text switching', async () => {
@@ -251,13 +256,13 @@ describe('connected voice entrance', () => {
     expect(api.startInterview).toHaveBeenCalledTimes(1);
   });
 
-  describe('photos during a paused call', () => {
+  describe('voice photos', () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC', 'base64');
     const picture = { id: 4, role: 'user', content: '', image_ids: [9] };
     const photoReply = { id: 5, role: 'assistant', content: '照片里的是您的师傅吗？' };
-    async function choosePhoto(page) {
+    async function choosePhoto(page, trigger = 'upload-photo') {
       const file = new File([png], '师傅.png', { type: 'image/png' });
-      await page.get('[data-testid="upload-photo"]').trigger('click');
+      await page.get(`[data-testid="${trigger}"]`).trigger('click');
       const input = page.get('[data-testid="photo-input"]');
       Object.defineProperty(input.element, 'files', { configurable: true, value: [file] });
       await input.trigger('change'); await flushPromises();
@@ -268,6 +273,88 @@ describe('connected voice entrance', () => {
       vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
       api.getInterviewPhoto.mockResolvedValue(new Blob([png], { type: 'image/png' }));
       api.getInterview.mockResolvedValue(snapshot([opening, answer, reply]));
+    });
+
+    it('opens the microphone on demand and connects only after the first photo is saved', async () => {
+      const page = open(''); await flushPromises();
+      const file = await choosePhoto(page, 'start-photo-interview');
+      expect(media.prepare).not.toHaveBeenCalled();
+      const upload = deferred();
+      api.startInterview.mockResolvedValueOnce({ session_id: '41', status: 'awaiting_photo', resume_mode: 'voice' });
+      api.uploadInterviewPhoto.mockReturnValueOnce(upload.promise);
+      api.getInterview.mockResolvedValue({ ...globalSnapshot([picture]), status: 'voice_photo_saved' });
+      await page.get('[data-testid="photo-voice"]').trigger('click'); await flushPromises();
+      expect(media.prepare.mock.invocationCallOrder[0]).toBeLessThan(api.startInterview.mock.invocationCallOrder[0]);
+      expect(api.startInterview).toHaveBeenCalledExactlyOnceWith(undefined, { entrySource: 'photo', resumeMode: 'voice' });
+      expect(api.uploadInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', file, '', { firstTurn: true });
+      expect(media.connect).not.toHaveBeenCalled();
+      expect(page.get('.photo-start .photo-progress').text()).toBe('正在与小暖分享这张照片');
+      expect(page.get('[data-testid="photo-voice"]').isVisible()).toBe(false);
+      upload.resolve({ status: 'voice_photo_saved' }); await flushPromises();
+      expect(page.find('.photo-start').exists()).toBe(false);
+      expect(media.connect).toHaveBeenCalledExactlyOnceWith('41', { owner: 'owner-a' });
+      expect(page.get('.voice-ring [data-testid="interview-photo"] .photo-thumb img').exists()).toBe(true);
+      api.getInterview.mockResolvedValue(globalSnapshot([picture, photoReply]));
+      media.options.onEvent({ type: 'turn.saved' }); await flushPromises();
+      expect(page.get('[data-testid="interview-photo"] img').exists()).toBe(true);
+      await page.get('[data-testid="pause-interview"]').trigger('click'); await flushPromises();
+      expect(page.get('[data-testid="call-subtitle"]').text()).toContain(photoReply.content);
+    });
+
+    it('resumes a chapter by appending a voice photo without replaying the previous opening', async () => {
+      const history = [opening, answer, reply];
+      api.getInterview.mockResolvedValue({ ...snapshot(history), resume_mode: 'text' });
+      const page = open('?topic_id=12&chapter_id=3&session_id=41'); await flushPromises();
+      const file = await choosePhoto(page, 'start-photo-interview');
+      const upload = deferred();
+      api.uploadInterviewPhoto.mockReturnValueOnce(upload.promise);
+      await page.get('[data-testid="photo-voice"]').trigger('click'); await flushPromises();
+      expect(api.startInterview).not.toHaveBeenCalled();
+      expect(api.updateInterviewMode).toHaveBeenCalledExactlyOnceWith('41', 'voice');
+      expect(api.uploadInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', file, '');
+      expect(media.connect).not.toHaveBeenCalled();
+
+      const saved = { ...snapshot([...history, picture]), status: 'voice_photo_saved' };
+      api.getInterview.mockResolvedValue(saved);
+      upload.resolve(saved); await flushPromises();
+      expect(media.connect).toHaveBeenCalledExactlyOnceWith('41', { owner: 'owner-a' });
+      expect(api.getInterviewPhoto).toHaveBeenCalledWith('41', 9);
+      expect(page.find('.voice-ring .photo-thumb img').exists()).toBe(true);
+    });
+
+    it('retries a failed first upload in the same session before connecting', async () => {
+      const page = open(); await flushPromises();
+      const file = await choosePhoto(page, 'start-photo-interview');
+      const waiting = { ...snapshot([]), status: 'awaiting_photo' };
+      api.startInterview.mockResolvedValueOnce(waiting);
+      api.getInterview.mockResolvedValue(waiting);
+      api.uploadInterviewPhoto.mockRejectedValueOnce(new Error('上传失败')).mockImplementationOnce(async () => {
+        api.getInterview.mockResolvedValue({ ...snapshot([picture]), status: 'voice_photo_saved' });
+      });
+      const talk = page.get('[data-testid="photo-voice"]');
+      await talk.trigger('click'); await flushPromises();
+      expect(page.get('[role="alert"]').text()).toContain('上传失败');
+      expect(page.find('.photo-progress').exists()).toBe(false);
+      expect(talk.isVisible()).toBe(true);
+      expect(media.connect).not.toHaveBeenCalled();
+      await talk.trigger('click'); await flushPromises();
+      expect(api.startInterview).toHaveBeenCalledTimes(1);
+      expect(api.uploadInterviewPhoto).toHaveBeenNthCalledWith(2, '41', file, '', { firstTurn: true });
+      expect(media.connect).toHaveBeenCalledExactlyOnceWith('41', { owner: 'owner-a' });
+    });
+
+    it('keeps the preview available for typing when microphone permission is denied', async () => {
+      const page = open(); await flushPromises();
+      await choosePhoto(page, 'start-photo-interview');
+      media.prepare.mockRejectedValueOnce(new Error('请允许麦克风权限'));
+      await page.get('[data-testid="photo-voice"]').trigger('click'); await flushPromises();
+      expect(api.startInterview).not.toHaveBeenCalled();
+      expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
+      expect(page.get('[role="alert"]').text()).toContain('麦克风');
+      await page.get('[data-testid="photo-text"]').trigger('click');
+      expect(page.find('[role="alert"]').exists()).toBe(false);
+      expect(page.get('textarea').element.disabled).toBe(false);
+      expect(page.get('.photo-preview img').attributes('src')).toBe('blob:paused-photo');
     });
 
     it.each(['success', 'lost response'])('previews a confirmed voice photo without requesting an answer or reconnecting (%s)', async result => {
@@ -299,7 +386,7 @@ describe('connected voice entrance', () => {
       expect(media.connect).toHaveBeenLastCalledWith('41', { owner: 'owner-a' });
       expect(media.connect).toHaveBeenCalledTimes(2);
       expect(page.find('[data-testid="interview-photo"]').exists()).toBe(false);
-      expect(page.get('[data-testid="call-subtitle"]').text()).toBe('小暖正在看照片…');
+      expect(page.get('[data-testid="call-subtitle"]').text()).toBe('小暖正在细看这张照片');
       expect(page.get('[data-testid="voice-call"]').text()).not.toContain('通话中');
       photoConnection.resolve(); await flushPromises();
       expect(page.get('[data-testid="voice-call"]').text()).toContain('通话中');

@@ -35,6 +35,26 @@ it('prepares capture before connecting and passes the session identity and resum
   voice.dispose();
 });
 
+it('shows only the current speaker’s level and clears it on transitions, interruption and pause', async () => {
+  const voice = setup(); await voice.start('41');
+  events.onEvent({ type: 'ready' });
+  events.onAudioLevel(0.03, 0.15);
+  expect(voice.level.value).toBe(0.03);
+  events.onEvent({ type: 'speaking' });
+  expect(voice.level.value).toBe(0);
+  events.onAudioLevel(0.03, 0.15);
+  expect(voice.level.value).toBe(0.15);
+  events.onAudioLevel(0.03, 0);
+  expect(voice.level.value).toBe(0);
+  events.onAudioLevel(0.03, 0.15);
+  events.onEvent({ type: 'interrupt' });
+  expect(voice.level.value).toBe(0);
+  events.onAudioLevel(0.02, 0.15);
+  expect(voice.level.value).toBe(0.02);
+  await voice.stop();
+  expect(voice.level.value).toBe(0);
+});
+
 it('waits for the final saved turn before allowing a new call', async () => {
   const voice = setup(); await voice.start('41');
   let acknowledge;

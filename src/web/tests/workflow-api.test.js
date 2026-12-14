@@ -248,6 +248,23 @@ describe('workflow requests', () => {
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ resume_mode: resumeMode });
   });
 
+  it.each(['voice', 'text'])('starts a photo interview and submits the first %s turn once', async resumeMode => {
+    useMember();
+    fetch.mockResolvedValueOnce(response(member))
+      .mockResolvedValueOnce(response({ session_id: '41', status: 'awaiting_photo' }, 201))
+      .mockResolvedValueOnce(response({ session_id: '41', status: resumeMode === 'voice' ? 'voice_photo_saved' : 'interview_replied' }, 201));
+    const started = await api.startInterview(13, { resumeMode, entrySource: 'photo' });
+    const text = resumeMode === 'text' ? '这是外婆家。' : '';
+    const file = new File(['image'], 'old.png', { type: 'image/png' });
+    await api.uploadInterviewPhoto(started.session_id, file, text, { firstTurn: true });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me', '/api/interviews', '/api/interviews/41/photos']);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ topic_id: 13, resume_mode: resumeMode, entry_source: 'photo' });
+    const form = fetch.mock.calls[2][1].body;
+    expect(form.get('first_turn')).toBe('true');
+    expect(form.get('text')).toBe(text);
+    expect(form.get('photo').name).toBe('old.png');
+  });
+
   it('does not submit a new interview under a different account after identity verification', async () => {
     useMember();
     fetch.mockResolvedValue(response(member));

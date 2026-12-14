@@ -30,6 +30,9 @@ class ProfileService:
                 continue
 
             data = message["data"]
+            # 这里读取数据库中的原始字典。仅略过内部背景，保留无文字的用户照片及原编号。
+            if message["type"] == "ai" and data.get("additional_kwargs", {}).get("kind") == "photo_context":
+                continue
             messages.append({
                 "message_id": message_id_text(data.get("id")),
                 "role": roles[message["type"]],
