@@ -3,15 +3,7 @@
 import psycopg
 from psycopg.rows import dict_row
 
-from ..session_visibility import VISIBLE_SESSION
-
-
-TOPIC_SNAPSHOT = """(
-    SELECT entry.message #> '{data,additional_kwargs,interview_context,selected_topic}'
-    FROM jsonb_array_elements(session.context) WITH ORDINALITY AS entry(message, position)
-    WHERE entry.message->>'type' = 'ai'
-    ORDER BY entry.position LIMIT 1
-)"""
+from ..session_visibility import TOPIC_SNAPSHOT, VISIBLE_SESSION
 
 
 def valid_topic(value: object, chapter_id: int | None = None) -> dict | None:
@@ -31,7 +23,7 @@ def summarize_progress(sessions: list[dict], stories: list[dict], supplements: l
     # 补充记录在创建时就已存在，只有对应会话可见才展示继续入口。
     active = {
         str(row["story_id"]): row for row in supplements
-        if row["status"] != "completed" and str(row["source_session_id"]) in by_session
+        if row["status"] not in {"completed", "archived_without_story"} and str(row["source_session_id"]) in by_session
     }
     progress = {}
     for story in stories:
@@ -73,7 +65,7 @@ class TopicProgressRepository:
             sessions = connection.execute(
                 f"SELECT session.id AS session_id, session.finish_time, {TOPIC_SNAPSHOT} AS selected_topic "
                 "FROM interview_sessions AS session WHERE session.user_id = %s "
-                f"AND {VISIBLE_SESSION} "
+                f"AND NOT session.archived_without_story AND {VISIBLE_SESSION} "
                 "ORDER BY session.update_time DESC, session.id DESC", (user_id,),
             ).fetchall()
             stories = connection.execute(
@@ -83,7 +75,7 @@ class TopicProgressRepository:
             ).fetchall()
             supplements = connection.execute(
                 "SELECT story_id, source_session_id, status FROM story_revisions "
-                "WHERE user_id = %s AND status <> 'completed'", (user_id,),
+                "WHERE user_id = %s AND status NOT IN ('completed', 'archived_without_story')", (user_id,),
             ).fetchall()
         return summarize_progress(sessions, stories, supplements)
 

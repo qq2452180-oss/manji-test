@@ -53,6 +53,8 @@ class BackgroundInterviewFinisher:
     @classmethod
     def _restored(cls, session_id, session):
         data = cls._metadata(session_id, session)
+        if session.get("status") == "archived_without_story":
+            return {**data, "status": "archived_without_story"}
         if session.get("status") == "completed" and session.get("story_id"):
             return {**data, "status": "completed"}
         if session.get("status") == "revision_conflict":
@@ -104,12 +106,14 @@ class BackgroundInterviewFinisher:
                     raise InterviewError("服务正在重启，请稍后继续整理。", 503, session_id,
                                          code="FINISH_SERVICE_CLOSED")
             previous = self._cached(key)
-            if previous and (previous["status"] in {"running", "completed"}
+            if previous and (previous["status"] in {"running", "completed", "archived_without_story"}
                              or (previous["status"] == "conflict" and not rebase)):
                 return previous
             # Confirms ownership and validates saved input before accepting work.
             session = self._interview.get_session(user_id, session_id)
             restored = self._restored(session_id, session)
+            if restored["status"] == "archived_without_story":
+                return restored
             if restored["status"] == "conflict" and not rebase:
                 return restored
             # A failed merge can leave the graph completed. Explicit retries must
@@ -136,10 +140,10 @@ class BackgroundInterviewFinisher:
         user_id, session_id = key
         try:
             result = self._interview.finish(user_id, session_id, **({"rebase": True} if rebase else {}))
-            if result.get("status") != "completed" or not result.get("story_id"):
+            snapshot = self._restored(session_id, result)
+            if snapshot["status"] not in {"completed", "archived_without_story"}:
                 raise InterviewError("整理尚未完成，讲述已保留，请继续整理。", 502, session_id,
                                      code="INTERVIEW_FINISH_INCOMPLETE")
-            snapshot = {**self._metadata(session_id, result), "status": "completed"}
         except InterviewError as exc:
             snapshot = {**job.snapshot, "status": "conflict" if exc.code == "STORY_VERSION_CONFLICT" else "failed",
                         "error": str(exc), "code": exc.code or "INTERVIEW_FINISH_FAILED"}

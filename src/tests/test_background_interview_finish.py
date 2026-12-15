@@ -23,6 +23,7 @@ SNAPSHOT = {"session_id": "41", "status": "interview_replied", "selected_topic":
                          {"role": "user", "content": "我在乡下长大。"},
                          {"role": "assistant", "content": "村里是什么样的？"}]}
 COMPLETED = {**SNAPSHOT, "status": "completed", "story_id": 81}
+ARCHIVED = {**SNAPSHOT, "status": "archived_without_story", "target_story_id": 81}
 
 
 class FakeInterview:
@@ -238,8 +239,19 @@ def test_conflict_is_not_retried_without_explicit_rebase(background):
     interview.finish.assert_called_with(1, "41", rebase=True)
 
 
+def test_archiving_completes_once_without_a_story_or_retry(background):
+    service, interview = background
+    interview.outcomes = [ARCHIVED]
+    service.submit(1, "41")
+    done = wait_status(service, "archived_without_story")
+    assert done["target_story_id"] == 81 and "story_id" not in done and "error" not in done
+    assert service.submit(1, "41") == done
+    interview.finish.assert_called_once_with(1, "41")
+
+
 @pytest.mark.parametrize("snapshot, expected", [
     (SNAPSHOT, "idle"), (COMPLETED, "completed"),
+    (ARCHIVED, "archived_without_story"),
     ({**SNAPSHOT, "status": "writing_pending", "next_node": "summary"}, "idle"),
     ({**SNAPSHOT, "status": "revision_conflict"}, "conflict"),
 ])
@@ -248,7 +260,7 @@ def test_restores_status_without_starting_a_job(background, snapshot, expected):
     interview.snapshot = deepcopy(snapshot)
     assert service.get(1, "41")["status"] == expected
     interview.finish.assert_not_called()
-    if expected in {"completed", "conflict"}:
+    if expected in {"completed", "conflict", "archived_without_story"}:
         assert service.submit(1, "41")["status"] == expected
         interview.finish.assert_not_called()
 

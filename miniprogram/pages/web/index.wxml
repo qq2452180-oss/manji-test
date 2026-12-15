@@ -1,0 +1,6 @@
+<web-view wx:if="{{!failed}}" src="{{src}}" bind:error="onWebError"></web-view>
+<view wx:else class="screen">
+  <view class="title">暂时无法打开慢记</view>
+  <view class="subtitle">请检查网络连接，再试一次。</view>
+  <button class="primary" bindtap="retry">重新加载</button>
+</view>

@@ -96,6 +96,19 @@ def test_home_and_story_require_existing_auth_and_keep_errors_private():
             assert "private database" not in response.text
 
 
+def test_home_does_not_offer_to_resume_a_session_archived_during_the_read():
+    interviews, stories = Mock(), Mock()
+    interviews.latest_unfinished.return_value = {"id": 42, "needs_processing": True}
+    interviews.list_archived.return_value = [{
+        "session_id": "42", "selected_topic": None, "update_time": datetime.now(timezone.utc),
+        "target_story_id": None,
+    }]
+    stories.list_recent.return_value = []
+    home = HomeService(interviews, stories).get_home(1)
+    assert home["unfinished_interview"] is None
+    assert home["archived_interviews"][0]["session_id"] == "42"
+
+
 def test_home_empty_and_latest_saved_unfinished_preview(home_app, guest_database):
     with TestClient(home_app) as client:
         owner, headers = new_user(client)

@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import PageBack from '../components/PageBack.vue';
 import * as workflow from '../lib/workflow-api.js';
 import { getAuthToken } from '../lib/api.js';
+import { isArchivedInterview } from '../lib/interview-archive.js';
+import { navigate } from '../lib/navigation.js';
 import { biographyUrl, homeUrl, interviewUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
 import '../styles/prototype-organizing.css';
 
@@ -18,8 +20,15 @@ const backUrl = computed(() => returnStoryId.value ? storyUrl(returnStoryId.valu
 let alive = true, generation = 0, finishPending = false, owner = getAuthToken();
 const current = version => alive && visible.value && generation === version && !authChanged.value && (!owner || owner === getAuthToken());
 
+function returnAfterArchive(version) {
+  finishPending = false;
+  if (!current(version)) return;
+  phase.value = 'archived';
+  navigate(homeUrl(topic.value?.chapter_id), { replace: true });
+}
+
 async function run(finish = false, rebase = false) {
-  if (!alive || !visible.value || busy.value || authChanged.value) return;
+  if (!alive || !visible.value || busy.value || authChanged.value || phase.value === 'archived') return;
   if (!sessionId) { phase.value = 'error'; error.value = '暂时找不到这段讲述，请从首页重新打开。'; return; }
   busy.value = true; error.value = ''; authRequired.value = false; needsReply.value = false; legacyReadOnly.value = false; phase.value = 'loading';
   const version = generation;
@@ -32,6 +41,7 @@ async function run(finish = false, rebase = false) {
     topic.value = session.selected_topic || null;
     returnStoryId.value = session.target_story_id ? String(session.target_story_id)
       : session.story_id ? String(session.story_id) : '';
+    if (isArchivedInterview(session)) return returnAfterArchive(version);
     if (session.status === 'completed' && session.story_id && !finishPending) {
       storyId.value = String(session.story_id); phase.value = 'done'; return;
     }
@@ -50,6 +60,7 @@ async function run(finish = false, rebase = false) {
     phase.value = 'working';
     finishPending = true;
     const result = rebase ? await workflow.finishInterview(sessionId, { rebase: true }) : await workflow.finishInterview(sessionId);
+    if (isArchivedInterview(result)) return returnAfterArchive(version);
     if (result.status !== 'completed' || !result.story_id) throw new Error('整理尚未完成，已有讲述已保留，可以继续整理。');
     finishPending = false;
     if (!current(version)) return;
@@ -94,7 +105,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="prototype-organizing" data-testid="connected-organizing-page">
+  <main v-if="phase !== 'archived'" class="prototype-organizing" data-testid="connected-organizing-page">
     <header class="prototype-organizing-header">
       <PageBack :href="backUrl">{{ returnStoryId ? '返回故事' : '返回访谈首页' }}</PageBack>
       <span>整理讲述</span>
@@ -104,7 +115,7 @@ onBeforeUnmount(() => {
       <template v-if="phase === 'loading' || phase === 'working'">
         <div class="prototype-organizing-mark" aria-hidden="true"><span></span><span></span><span></span></div>
         <h1>{{ phase === 'loading' ? '正在读取这段讲述' : '正在整理这段讲述' }}</h1>
-        <p class="prototype-organizing-copy">讲述已保留，整理完成后就可以查看故事和更新后的传记。</p>
+        <p class="prototype-organizing-copy">讲述已保存。</p>
       </template>
       <template v-else-if="phase === 'done'">
         <div class="prototype-organizing-done" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="m8 16 5 5 11-11" /></svg></div>

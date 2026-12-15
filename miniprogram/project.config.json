@@ -1,6 +1,6 @@
 {
-  "description": "慢记微信原生小程序",
-  "projectname": "manji",
+  "description": "慢记微信小程序（整站 WebView）",
+  "projectname": "manji-webview",
   "compileType": "miniprogram",
   "appid": "touristappid",
   "miniprogramRoot": "./",

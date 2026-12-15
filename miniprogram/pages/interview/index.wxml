@@ -16,6 +16,7 @@
       <button wx:if="{{checkRecord}}" class="secondary action" bindtap="refresh" disabled="{{busy}}">重新读取记录</button>
       <button wx:else class="secondary action" bindtap="retryReply" disabled="{{busy}}">{{retryLabel}}</button>
     </view>
+    <button wx:elif="{{archived}}" class="secondary action" bindtap="goHome">返回访谈首页</button>
     <view wx:elif="{{closed}}" class="card">
       <view>{{storyId ? '讲述已整理成故事。' : '讲述已结束，可以查看整理进度。'}}</view>
       <button wx:if="{{storyId}}" class="primary action" bindtap="viewStory">阅读故事</button>

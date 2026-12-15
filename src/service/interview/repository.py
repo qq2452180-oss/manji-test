@@ -4,7 +4,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from ..session_visibility import VISIBLE_SESSION
+from ..session_visibility import TOPIC_SNAPSHOT, VISIBLE_SESSION
 
 
 class InterviewSessionRepository:
@@ -72,7 +72,8 @@ class InterviewSessionRepository:
                 "LEFT JOIN LATERAL (SELECT id, chapter_id, profile_processed, life_event_processed, summary FROM story "
                 "WHERE user_id = session.user_id AND source_session_id = session.id::text "
                 "ORDER BY id DESC LIMIT 1) AS latest_story ON TRUE "
-                f"WHERE session.user_id = %s AND session.context <> '[]'::jsonb AND {VISIBLE_SESSION} AND ("
+                "WHERE session.user_id = %s AND NOT session.archived_without_story "
+                f"AND session.context <> '[]'::jsonb AND {VISIBLE_SESSION} AND ("
                 "session.finish_time IS NULL OR CASE WHEN revision.id IS NOT NULL THEN revision.status <> 'completed' "
                 "ELSE latest_story.id IS NULL OR (latest_story.chapter_id IS NULL AND NOT COALESCE(("
                 "SELECT entry.message #>> '{data,additional_kwargs,interview_context,interview_scope}' "
@@ -83,6 +84,18 @@ class InterviewSessionRepository:
                 "OR latest_story.summary !~ '[^[:space:]]' END "
                 ") ORDER BY session.update_time DESC, session.id DESC LIMIT 1", (user_id,),
             ).fetchone()
+
+    def list_archived(self, user_id: int) -> list[dict]:
+        """历史列表只需话题和回看入口，完整对话仍按单场读取。"""
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT session.id::text AS session_id, session.update_time, "
+                f"{TOPIC_SNAPSHOT} AS selected_topic, revision.story_id AS target_story_id "
+                "FROM interview_sessions AS session LEFT JOIN story_revisions AS revision "
+                "ON revision.source_session_id = session.id::text AND revision.user_id = session.user_id "
+                "WHERE session.user_id = %s AND session.archived_without_story "
+                "ORDER BY session.update_time DESC, session.id DESC", (user_id,),
+            ).fetchall()
 
     def update_mode(self, user_id: int, session_id: int, resume_mode: str) -> dict | None:
         with self._connect() as connection:
@@ -101,6 +114,6 @@ class InterviewSessionRepository:
                 "UPDATE interview_sessions SET context = %s, "
                 "update_time = CURRENT_TIMESTAMP, "
                 "finish_time = CASE WHEN %s THEN COALESCE(finish_time, CURRENT_TIMESTAMP) "
-                "ELSE finish_time END WHERE id = %s AND user_id = %s RETURNING *",
+                "ELSE finish_time END WHERE id = %s AND user_id = %s AND NOT archived_without_story RETURNING *",
                 (Jsonb(context), finished, session_id, user_id),
             ).fetchone()

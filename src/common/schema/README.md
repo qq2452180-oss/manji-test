@@ -30,6 +30,7 @@
 | 内容 | `content/0024_topic_source.sql` | 标记公共模板题、职业补题和用户手动添加的话题 |
 | 内容 | `content/0025_chapter_decade_title.sql` | 保存访谈卡片展示的年代副标题 |
 | 内容 | `content/0026_biography_cover.sql` | 每本传记的书名、副标题、作者署名、颜色和封面照片标识 |
+| 访谈 | `interview/0027_archive_without_story.sql` | 无生活素材的访谈只归档，保留问答并释放补充入口 |
 
 按全局文件编号执行，不能按模块名称排序。会话建表文件同时创建消息编号校验函数；故事依赖用户、章节和经历表，话题依赖章节表。业务关联使用章节和话题的自增整数 `id`。年代模板通过 `template_key` 与数据库记录对应。话题不保存固定开场问题或参考追问。
 
@@ -114,6 +115,8 @@ python -m src.tools.sync_topics
 0025 新增 `chapter.decade_title`。导入时将模板中的 `decade`（例如「1970年代」「2020年至今」）写入此列，`title` 保存人生阶段，`volume_title` 保存文学卷名。目录展示和职业补题均从数据库读取，更新后无需重启后端。
 
 0026 新增 `biography_cover`。用户首次保存封面时创建记录，原有传记查询返回 `cover: null`。编辑封面仅更新封面表的时间戳，正文继续使用 `biography.updated_time` 做版本校验。
+
+0027 新增 `interview_sessions.archived_without_story`，已有访谈默认为 `false`。无可成文内容的访谈结束后仍可在历史记录回看，首页不再提示继续整理。补充访谈归档时，对应 `story_revisions.status` 同步改为 `archived_without_story`，保留原故事和版本，允许发起新的补充。
 
 已安装的 SQL 不再修改；新增结构放入连续编号文件。`migrate` 校验历史并仅执行新增文件，整个升级失败会回滚。已有库升级前备份，在隔离测试库验证旧数据和重复执行；`check` 要求结构与完整迁移记录一致。工具不接管未登记的非空数据库。
 

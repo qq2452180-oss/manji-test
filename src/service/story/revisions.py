@@ -43,7 +43,8 @@ class StoryRevisionRepository:
             if topic is None or topic['id'] != topic_id or topic.get('chapter_id') != story['chapter_id']:
                 raise ValueError('故事与所选话题不匹配，请从原故事重新打开')
             active = connection.execute(
-                "SELECT * FROM story_revisions WHERE story_id = %s AND user_id = %s AND status <> 'completed'",
+                "SELECT * FROM story_revisions WHERE story_id = %s AND user_id = %s "
+                "AND status NOT IN ('completed', 'archived_without_story')",
                 (story_id, user_id),
             ).fetchone()
             if active:
@@ -126,6 +127,8 @@ class StoryRevisionRepository:
                 raise ValueError('补充记录不存在')
             if revision['applied_version'] is not None:
                 return revision
+            if revision['status'] == 'archived_without_story':
+                raise ValueError('访谈已归档，不再生成故事')
             if revision['attempt'] != attempt:
                 raise StoryVersionConflict('整理依据已更新，请读取最新进度')
             if revision['status'] == 'conflict':
@@ -179,7 +182,8 @@ class StoryRevisionRepository:
                 "CASE WHEN session.finish_time IS NULL THEN 'in_progress' ELSE 'organizing' END AS status "
                 'FROM story_revisions AS revision JOIN interview_sessions AS session '
                 'ON session.id::text = revision.source_session_id AND session.user_id = revision.user_id '
-                "WHERE revision.user_id = %s AND revision.story_id = %s AND revision.status <> 'completed' "
+                "WHERE revision.user_id = %s AND revision.story_id = %s "
+                "AND revision.status NOT IN ('completed', 'archived_without_story') "
                 f"AND {VISIBLE_SESSION}",
                 (user_id, story_id),
             ).fetchone()
@@ -200,7 +204,8 @@ class StoryRevisionRepository:
                 "WHEN revision.status = 'completed' THEN 'completed' ELSE 'organizing' END AS status "
                 "FROM story_revisions AS revision JOIN interview_sessions AS session "
                 "ON session.id::text = revision.source_session_id AND session.user_id = revision.user_id "
-                f"WHERE revision.story_id = %s AND revision.user_id = %s AND {VISIBLE_SESSION} ORDER BY revision.id",
+                "WHERE revision.story_id = %s AND revision.user_id = %s "
+                f"AND revision.status <> 'archived_without_story' AND {VISIBLE_SESSION} ORDER BY revision.id",
                 (story_id, user_id),
             ).fetchall()
         sources = []

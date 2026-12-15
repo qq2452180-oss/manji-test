@@ -66,6 +66,99 @@ test('home restores saved jobs for this account, waits for explicit rebase, then
   page.onHide();
 });
 
+test('home stops polling an archived interview without showing an archive or an older story', async t => {
+  const { page, navigations } = platform('home');
+  finishing.remember('2', '30');
+  let statusReads = 0;
+  t.mock.method(api, 'request', async (path, options) => {
+    assert.equal(options, undefined);
+    if (path === '/api/catalog/mine') return { birth_decade: 60, chapters: [] };
+    if (path === '/api/me/basic-info') return {};
+    if (path === '/api/home') return { topic_progress: [] };
+    assert.equal(path, '/api/interviews/30/finish-background');
+    return { session_id: '30', status: ++statusReads === 1 ? 'running' : 'archived_without_story' };
+  });
+  page.onShow();
+  t.after(() => page.onHide());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.jobs[0].status, 'running');
+  page.setData({ completed: { story_id: 7 } });
+  await page.load();
+  await new Promise(resolve => setImmediate(resolve));
+  await page.retryJob({ currentTarget: { dataset: { index: 0 } } });
+  await page.load();
+  assert.equal(page.data.error, '');
+  assert.equal(statusReads, 2);
+  assert.deepEqual(page.data.jobs, []);
+  assert.deepEqual(finishing.list('2'), []);
+  assert.equal(page.data.completed, null);
+  assert.equal(page.data.archived, undefined);
+  page.openCompleted();
+  assert.deepEqual(navigations, []);
+});
+
+test('a saved archive in home history or an immediate archive receipt needs no finish status request', async t => {
+  const { page } = platform('home');
+  const archive = { session_id: '31', status: 'archived_without_story', target_story_id: 8 };
+  finishing.remember('2', '31');
+  t.mock.method(api, 'request', async path => {
+    if (path === '/api/catalog/mine') return { birth_decade: 60, chapters: [] };
+    if (path === '/api/me/basic-info') return {};
+    assert.equal(path, '/api/home');
+    return { topic_progress: [], unfinished_interview: { session_id: '31' }, archived_interviews: [archive] };
+  });
+  page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(finishing.list('2'), []);
+  assert.equal(page.data.archived, undefined);
+  assert.deepEqual(page.data.jobs, []);
+  assert.equal(page.data.unfinished, null);
+  finishing.notifyArchive('2', { session_id: '32', status: 'archived_without_story' });
+  await page.load();
+  assert.equal(page.data.archived, undefined);
+  assert.equal(page.data.completed, null);
+  assert.equal(page.data.error, '');
+  page.onHide();
+});
+
+test('archived interviews are listed separately and their text and photos can be read without resuming', async t => {
+  const { page, navigations } = platform('history');
+  const supplement = { session_id: '31', status: 'archived_without_story', target_story_id: 8,
+    selected_topic: { title: '老房子' }, update_time: '2026-12-14T09:20:00+08:00' };
+  t.mock.method(api, 'request', async path => {
+    if (path === '/api/home') return { stories: [], unfinished_interview: null,
+      archived_interviews: [supplement, { session_id: '32', archived_without_story: true, selected_topic: null }] };
+    if (path === '/api/interviews/31') return { ...supplement, messages: [{ id: 1, role: 'user', content: '听得见吗？', image_ids: ['71'] }] };
+    assert.equal(path, '/api/interviews/32');
+    return { session_id: '32', archived_without_story: true, messages: [] };
+  });
+  page.onLoad({});
+  await page.load();
+  assert.deepEqual(page.data.archived.map(row => row.title), ['补充讲述 · 老房子', '自由讲述']);
+  assert.match(page.data.archived[0].time, /2026年/);
+  assert.deepEqual(page.data.stories, []);
+  page.openArchived({ currentTarget: { dataset: { id: '31' } } });
+  page.onLoad({ session_id: '31' });
+  await page.load();
+  assert.equal(page.data.nextLabel, '');
+  assert.equal(String(page.data.originalStoryId), '8');
+  assert.equal(page.data.session.messages[0].content, '听得见吗？');
+  t.mock.method(api, 'download', async path => {
+    assert.equal(path, '/api/interviews/31/photos/71');
+    return 'wxfile://71';
+  });
+  const preview = wx.previewImage = t.mock.fn();
+  await page.previewPhoto({ currentTarget: { dataset: { id: '71' } } });
+  assert.equal(preview.mock.calls[0].arguments[0].current, 'wxfile://71');
+  page.continueSession();
+  page.onLoad({ session_id: '32' });
+  await page.load();
+  assert.equal(page.data.nextLabel, '');
+  assert.equal(page.data.originalStoryId, '');
+  page.continueSession();
+  assert.deepEqual(navigations, ['/pages/history/index?session_id=31']);
+});
+
 test('a conflicting biography edit keeps the draft for the reader', async t => {
   const { page } = platform('library');
   const body = '一、童年\n\n河边长大。\n\n二、成年\n\n我到城里工作。';

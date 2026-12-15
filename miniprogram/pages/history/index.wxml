@@ -3,13 +3,22 @@
   <view wx:if="{{loading}}" class="note">正在读取…</view>
   <view wx:elif="{{error}}" class="card"><view class="error">{{error}}</view><button class="secondary" bindtap="load">重新读取</button></view>
   <block wx:elif="{{detail}}">
-    <view class="card" wx:for="{{session.messages}}" wx:key="id"><view class="note">{{item.role === 'assistant' ? '小暖' : '我'}}</view><text class="copy" selectable>{{item.content}}</text></view>
+    <view class="card" wx:for="{{session.messages}}" wx:key="id">
+      <view class="note">{{item.role === 'assistant' ? '小暖' : '我'}}</view>
+      <text class="copy" selectable>{{item.content}}</text>
+      <button wx:for="{{item.image_ids}}" wx:for-item="imageId" wx:key="*this" class="secondary" data-id="{{imageId}}" bindtap="previewPhoto">查看照片</button>
+    </view>
     <view wx:if="{{!session.messages.length}}" class="note">这次讲述还没有问答。</view>
     <button wx:if="{{nextLabel}}" class="primary" bindtap="continueSession">{{nextLabel}}</button>
+    <button wx:if="{{originalStoryId}}" class="secondary" data-id="{{originalStoryId}}" bindtap="openStory">查看原故事</button>
   </block>
   <block wx:else>
     <button wx:if="{{unfinished}}" class="secondary" bindtap="continueSession">{{unfinished.needs_processing ? '继续整理上次的讲述' : '继续上次的讲述'}}</button>
     <button wx:for="{{stories}}" wx:key="story_id" class="line-item" data-id="{{item.story_id}}" bindtap="openStory"><text>{{item.title}}</text><text class="trail">阅读 ›</text></button>
-    <view wx:if="{{!unfinished && !stories.length}}" class="note">还没有讲述记录。</view>
+    <view wx:if="{{archived.length}}" class="subheading">已归档的访谈</view>
+    <button wx:for="{{archived}}" wx:key="session_id" class="line-item" data-id="{{item.session_id}}" bindtap="openArchived">
+      <view>{{item.title}}<view class="note">{{item.time}}</view></view><text class="trail">查看问答 ›</text>
+    </button>
+    <view wx:if="{{!unfinished && !stories.length && !archived.length}}" class="note">还没有讲述记录。</view>
   </block>
 </view>

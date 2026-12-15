@@ -3,7 +3,9 @@ import { flushPromises, mount } from '@vue/test-utils';
 import ConnectedOrganizingPage from '../src/pages/ConnectedOrganizingPage.vue';
 import ConnectedStoryPage from '../src/pages/ConnectedStoryPage.vue';
 import * as api from '../src/lib/workflow-api.js';
+import { navigate } from '../src/lib/navigation.js';
 
+vi.mock('../src/lib/navigation.js', () => ({ navigate: vi.fn() }));
 vi.mock('../src/lib/workflow-api.js', async importOriginal => ({
   ...await importOriginal(),
   ensureIdentity: vi.fn(), getInterview: vi.fn(), finishInterview: vi.fn(), getStory: vi.fn(),
@@ -28,6 +30,17 @@ beforeEach(() => {
 });
 
 describe('connected organizing', () => {
+  it.each(['get', 'finish'])('silently returns home for an archive from %s', async source => {
+    if (source === 'get') api.getInterview.mockResolvedValue({ ...snapshot, status: 'archived_without_story', selected_topic: null });
+    else api.finishInterview.mockResolvedValue({ ...snapshot, archived_without_story: true, target_story_id: '81' });
+    const page = organizing(); await flushPromises();
+    window.dispatchEvent(new Event('pageshow')); await flushPromises();
+    expect(api.getInterview).toHaveBeenCalledExactlyOnceWith('41');
+    expect(api.finishInterview).toHaveBeenCalledTimes(source === 'get' ? 0 : 1);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(source === 'get' ? './index.html' : './index.html?chapter_id=3', { replace: true });
+    expect(page.text()).toBe('');
+  });
+
   it.each([
     ['awaiting_first_input', null], ['interview_replied', null],
     ['reply_pending', 'interview'], ['writing_pending', 'writing'],

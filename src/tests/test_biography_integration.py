@@ -63,6 +63,59 @@ def biography(client, headers):
     return success(client.get("/api/biography", headers=headers))
 
 
+@pytest.mark.parametrize("supplement", [False, True])
+def test_archive_keeps_transcript_without_creating_or_changing_a_story(
+    guest_database, models, tmp_path, supplement,
+):
+    with TestClient(app(guest_database, tmp_path)) as client:
+        owner, headers = new_user(client, with_catalog=True)
+        original = begin(client, headers, topic_id=1)
+        story_id = success(client.post(original + "/finish", headers=headers))["story_id"]
+        story_url = f"/api/stories/{story_id}"
+        before_story = success(client.get(story_url, headers=headers))
+        before_book = biography(client, headers)
+        models.writer.return_value = '{"status":"no_material"}'
+        text = "今天不想聊这个，我刚才说过什么？"
+        if supplement:
+            started = success(client.post("/api/interviews", headers=headers, json={
+                "topic_id": 1, "target_story_id": story_id, "resume_mode": "text",
+            }), 201)
+            path = f"/api/interviews/{started['session_id']}"
+            success(client.post(path + "/input", headers=headers, json={"text": text}))
+        else:
+            path = begin(client, headers, text)
+        messages = success(client.get(path, headers=headers))["messages"]
+        result = success(client.post(path + "/finish", headers=headers))
+        assert result["status"] == "archived_without_story" and "story_id" not in result
+        assert result.get("target_story_id") == (story_id if supplement else None)
+        assert biography(client, headers) == before_book
+        assert success(client.get(story_url, headers=headers)) == before_story
+        with psycopg.connect(guest_database) as connection:
+            assert connection.execute("SELECT count(*) FROM story WHERE user_id=%s", (owner,)).fetchone() == (1,)
+
+    with TestClient(app(guest_database, tmp_path)) as client:
+        home = success(client.get("/api/home", headers=headers))
+        assert home["unfinished_interview"] is None
+        assert [entry["session_id"] for entry in home["archived_interviews"]] == [result["session_id"]]
+        view = success(client.get(path, headers=headers))
+        assert view["messages"] == messages and view["next_node"] is None
+        assert view["status"] == "archived_without_story"
+        assert success(client.post(path + "/finish", headers=headers)) == result
+        for response in (client.get(path + "/finish-background", headers=headers),
+                         client.post(path + "/finish-background", headers=headers)):
+            assert response.json()["status"] == "archived_without_story"
+        assert client.post(path + "/input", headers=headers, json={"text": "新内容"}).status_code == 409
+        assert biography(client, headers) == before_book
+        if supplement:
+            following = success(client.post("/api/interviews", headers=headers, json={
+                "topic_id": 1, "target_story_id": story_id, "resume_mode": "text",
+            }), 201)
+            assert following["session_id"] != result["session_id"]
+    assert models.writer.call_count == 2
+    models.summary.assert_called_once()
+    models.merger.assert_called_once()
+
+
 def test_global_story_updates_biography_only_on_explicit_finish_and_survives_restart(
     guest_database, models, tmp_path,
 ):

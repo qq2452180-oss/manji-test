@@ -31,6 +31,8 @@ class WorkflowState(TypedDict, total=False):
     image_urls: dict[int, str]
     assistant_text: str
     interview_finished: bool
+    # 访谈已正常结束，保留问答但不生成或更新故事。
+    archived_without_story: bool
     ##write节点
     title: str
     body: str

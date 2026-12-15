@@ -22,7 +22,7 @@ def load_interview_system_prompt() -> str:
 
 
 def load_biography_organizer_system_prompt() -> str:
-    """传记成文：返回包含 title、body 的 JSON。"""
+    """故事整理可返回标题和正文，或明确标记本场没有可写素材。"""
 
     return _read_prompt("biography_organizer/writing_system.md")
 

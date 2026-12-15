@@ -25,6 +25,11 @@ def route_interview(
     return "writing" if state.get("interview_finished") else "interview"
 
 
+def route_writing(state: WorkflowState) -> Literal["archive", "memory_update"]:
+    """归档的访谈没有故事可以提取记忆或生成摘要。"""
+    return "archive" if state.get("archived_without_story") else "memory_update"
+
+
 def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     *, story_repository: StoryRepository | None = None,
@@ -53,7 +58,10 @@ def build_graph(
         "interview": "interview",
         "writing": "writing",
     })
-    builder.add_edge("writing", "memory_update")
+    builder.add_conditional_edges("writing", route_writing, {
+        "archive": END,
+        "memory_update": "memory_update",
+    })
     builder.add_edge("memory_update", "summary")
     builder.add_edge("summary", END)
 

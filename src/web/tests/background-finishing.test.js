@@ -44,7 +44,7 @@ describe('background stories on the life map', () => {
   it('reads an accepted job on the map and opens the completed story from its original topic', async () => {
     const wrapper = home(); await flushPromises();
     expect(wrapper.get('h1').text()).toBe('人生访谈');
-    expect(wrapper.get('[data-testid="background-finish-notice"]').text()).toContain('可以从原话题查看');
+    expect(wrapper.get('[data-testid="background-finish-notice"]').text()).toBe('讲述已保存，正在整理。');
     expect(api.getBackgroundFinish).toHaveBeenCalledExactlyOnceWith('12');
     expect(api.startBackgroundFinish).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
@@ -73,6 +73,47 @@ describe('background stories on the life map', () => {
     expect(api.startBackgroundFinish).toHaveBeenCalledExactlyOnceWith('12', undefined);
     expect(wrapper.get('[data-testid="background-finish-notice"]').text()).toContain('讲述已保存');
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('silently stops tracking an archive and keeps the general history link', async () => {
+    const wrapper = home(); await flushPromises();
+    expect(localStorage.getItem(storageKey)).toBe('["12"]');
+    const archived = { session_id: '12', selected_topic: null, status: 'archived_without_story' };
+    api.getBackgroundFinish.mockResolvedValueOnce(archived);
+    api.getHome.mockResolvedValue({ topic_progress: [], archived_interviews: [archived] });
+    await vi.advanceTimersByTimeAsync(3000); await flushPromises();
+    expect(wrapper.find('[data-testid="background-finish-notice"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('没有生成故事');
+    expect(wrapper.get('header a[href="./history.html"]').text()).toBe('历史记录');
+    expect(wrapper.find('[data-testid="retry-background-finish"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('到传记中查看');
+    expect(wrapper.get('[data-testid="topic-19"]').text()).not.toContain('已讲述');
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(api.getBackgroundFinish).toHaveBeenCalledTimes(2);
+    expect(api.startBackgroundFinish).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('replaces a failed retry with the saved archive when the server has already ended the interview', async () => {
+    api.getBackgroundFinish.mockResolvedValueOnce({ ...running, status: 'failed', error: '整理失败' });
+    api.startBackgroundFinish.mockResolvedValueOnce({ ...running, status: 'archived_without_story', target_story_id: '31' });
+    const wrapper = home(); await flushPromises();
+    await wrapper.get('[data-testid="retry-background-finish"]').trigger('click'); await flushPromises();
+    expect(wrapper.find('[data-testid="background-finish-notice"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('整理失败');
+    expect(wrapper.find('[data-testid="retry-background-finish"]').exists()).toBe(false);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it('hides a status timeout only for the session already listed as archived', async () => {
+    localStorage.setItem(storageKey, '["12","13"]');
+    api.getHome.mockResolvedValue({ topic_progress: [], archived_interviews: [{ session_id: '12' }] });
+    api.getBackgroundFinish.mockImplementation(id => Promise.reject(new Error('超时 ' + id)));
+    const wrapper = home(); await flushPromises();
+    expect(wrapper.text()).not.toContain('超时 12');
+    expect(wrapper.text()).toContain('超时 13');
+    expect(wrapper.findAll('[data-testid="retry-background-finish"]')).toHaveLength(1);
   });
 
   it('only rebases a conflict after an explicit retry and prevents duplicate submissions', async () => {

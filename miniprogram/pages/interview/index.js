@@ -16,7 +16,7 @@ Page({
   data: {
     title: '和小暖聊聊', introduction: '想到什么，就从哪里讲起。', loading: true, busy: false,
     error: '', invalid: false, sessionId: '', mode: '', messages: [], draft: '', photo: '',
-    checkRecord: false, retryLabel: '', closed: false, readOnly: false, storyId: '',
+    checkRecord: false, retryLabel: '', closed: false, readOnly: false, storyId: '', archived: false,
     voiceState: 'stopped', voiceLabel: '', caption: '', captionSpeaker: '', voiceActive: false,
     canFinish: false, hasText: false, waitingForPhoto: false, remoteActive: false, size: 0,
   },
@@ -110,7 +110,7 @@ Page({
           throw new Error('无法找到原故事的话题，请从故事页重新打开。');
         }
         this._topic = story.selected_topic.id;
-        this.setData({ title: '补充《' + story.title + '》', introduction: '整理后，新讲述会补入原来的故事。' });
+        this.setData({ title: '补充《' + story.title + '》', introduction: '聊到新的经历时，小暖会帮您补进原来的故事。' });
         if (story.pending_processing && validId(story.pending_processing.session_id)) {
           finishing.remember(this._owner, story.pending_processing.session_id);
           this._acceptedFinish = true;
@@ -147,7 +147,9 @@ Page({
       this.setData({ invalid: true }); throw new Error('这段讲述与原故事不一致，请从故事页重新打开。');
     }
     const topic = session.selected_topic;
-    const closed = ['completed', 'writing_pending', 'revision_conflict'].includes(session.status);
+    const archived = finishing.isArchived(session);
+    const closed = archived || ['completed', 'writing_pending', 'revision_conflict'].includes(session.status);
+    if (archived) finishing.forget(this._owner, this.data.sessionId);
     const messages = session.messages.map(message => ({
       id: String(message.id), user: message.role === 'user', text: String(message.content || ''),
       photos: (message.image_ids || []).filter(validId).map(id => ({
@@ -155,8 +157,8 @@ Page({
       })),
     }));
     const hasText = messages.some(message => message.user && message.text.trim());
-    const retryLabel = session.save_pending ? '重试保存' : session.status === 'reply_pending' ? '重试小暖的回复' : '';
-    const readOnly = !topic && session.interview_scope !== 'global' && !closed;
+    const retryLabel = closed ? '' : session.save_pending ? '重试保存' : session.status === 'reply_pending' ? '重试小暖的回复' : '';
+    const readOnly = archived || (!topic && session.interview_scope !== 'global' && !closed);
     let draft = this.data.draft, photo = this.data.photo;
     if (this._sent && messages.some(message => message.user && !this._sent.ids.includes(message.id)
       && message.text === this._sent.text && (!this._sent.photo || message.photos.length)) && !session.save_pending) {
@@ -170,8 +172,9 @@ Page({
     this.setData({
       title: session.target_story_id ? '补充故事' : topic ? topic.title : '和小暖聊聊',
       messages, draft, photo, hasText, readOnly, closed, retryLabel, checkRecord: false,
-      remoteActive: !!session.voice_active && !this._voice,
-      storyId: validId(session.story_id) ? String(session.story_id) : '',
+      archived,
+      remoteActive: !closed && !!session.voice_active && !this._voice,
+      storyId: !archived && validId(session.story_id) ? String(session.story_id) : '',
       canFinish: !!(hasText && !retryLabel && !closed && !readOnly && !session.voice_active),
       waitingForPhoto: session.status === 'voice_photo_saved',
       mode: this.data.mode || (session.status === 'voice_photo_saved' ? 'voice' : ''),
@@ -374,18 +377,18 @@ Page({
     return this.run(async () => {
       if (this._voice) await this.stopVoice();
       else await this.readSession();
-      if (!this.current() || !this._visible) return;
+      if (!this.current() || !this._visible || this.data.closed || this.data.readOnly) return;
       const writable = this.data.canFinish;
       const answer = await new Promise(resolve => wx.showModal({
         title: writable ? '把讲述整理成故事？' : '讲述已暂停',
-        content: writable ? '小暖会整理已保存的问答。您也可以先保留，之后接着聊。'
+        content: writable ? '小暖会整理已保存的问答。'
           : '再讲几句回忆，就可以整理成故事。已保存的问答可以下次接着聊。',
         confirmText: writable ? '开始整理' : '下次再聊', cancelText: writable ? '稍后再说' : '留在这里',
         success: resolve, fail: () => resolve({}),
       }));
       if (!this.current() || !this._visible || !answer.confirm) return;
       if (!writable) { this.goHome(); return; }
-      let job;
+      let job, submitError;
       try { job = await api.request(this.path('/finish-background'), { method: 'POST' }); }
       catch (err) {
         // A timeout can arrive after the server enqueued the job. Query it before allowing another submit.
@@ -394,17 +397,24 @@ Page({
           if (this.current() && !err.status) finishing.remember(this._owner, this.data.sessionId);
           throw err;
         }
-        if (job.status !== 'running' && job.status !== 'completed') throw err;
+        submitError = err;
       }
       if (!this.current()) return;
-      if (String(job.session_id) !== this.data.sessionId || !['running', 'completed'].includes(job.status)) {
-        throw new Error(job.error || '整理尚未开始，请稍后重试。');
+      const archived = finishing.isArchived(job);
+      if (String(job.session_id) !== this.data.sessionId || (!archived && !['running', 'completed'].includes(job.status))) {
+        throw submitError || new Error(job.error || '整理尚未开始，请稍后重试。');
       }
-      this.trackFinish();
+      this.trackFinish(job);
     });
   },
-  trackFinish() {
-    finishing.remember(this._owner, this.data.sessionId);
+  trackFinish(job) {
+    if (this.data.archived) return;
+    if (finishing.isArchived(job)) {
+      finishing.notifyArchive(this._owner, job);
+      this.setData({ closed: true, readOnly: true, canFinish: false, archived: true });
+    } else {
+      finishing.remember(this._owner, this.data.sessionId);
+    }
     this._acceptedFinish = true;
     if (this._visible) this.goHome();
   },

@@ -50,6 +50,11 @@ Page({
     clearTimeout(this.timer);
     const current = reader.startLoad(this);
     const user = api.getUserId();
+    const notice = finishing.takeArchive(user);
+    if (notice) {
+      this.completedJobs.add(notice.session_id);
+      this.setData({ completed: null, jobs: this.data.jobs.filter(job => job.session_id !== notice.session_id) });
+    }
     this.setData({ loading: !this.data.catalog, error: '' });
     try {
       const catalog = await api.request('/api/catalog/mine');
@@ -62,7 +67,7 @@ Page({
       for (const p of home.topic_progress) {
         if (p.status === 'organizing' && !this.completedJobs.has(String(p.session_id))) finishing.remember(user, p.session_id);
       }
-      const unfinished = home.unfinished_interview;
+      const unfinished = finishing.unfinishedInterview(home);
       if (unfinished && unfinished.needs_processing && !this.completedJobs.has(String(unfinished.session_id))) {
         finishing.remember(user, unfinished.session_id);
       }
@@ -73,7 +78,9 @@ Page({
       const chapter = chapters.find(ch => ch.id === this.data.chapterId) || chapters[0];
       const topics = chapter ? chapter.topics : [];
       this.setData({ catalog, unfinished, decades: options ? options.birth_decades : this.data.decades, profile: reader.profileSummary(profile), chapters, chapterId: chapter ? chapter.id : '', topics, sections: groupTopics(topics) });
+      const archives = new Map((home.archived_interviews || []).map(item => [String(item.session_id), item]));
       const jobs = await Promise.all(finishing.list(user).map(async id => {
+        if (archives.has(id)) return { ...archives.get(id), session_id: id };
         try {
           const job = await api.request('/api/interviews/' + id + '/finish-background');
           return { ...job, session_id: id, retryText: retryText[job.status] || '' };
@@ -82,15 +89,18 @@ Page({
         }
       }));
       if (!current()) return;
-      const done = jobs.filter(job => job.status === 'completed');
+      const done = jobs.filter(job => job.status === 'completed' || finishing.isArchived(job));
       done.forEach(job => {
         this.completedJobs.add(job.session_id);
         finishing.forget(user, job.session_id);
       });
-      const completed = done.find(job => job.story_id);
-      this.setData({ jobs: jobs.filter(job => job.status !== 'completed'), completed: completed || this.data.completed });
-      // A job can finish after /home was read. Refresh once to pick up its story.
-      if (done.length) { this.load(); return; }
+      this.setData({ jobs: jobs.filter(job => !done.includes(job)) });
+      if (done.length) {
+        const completed = done.find(job => job.story_id && !finishing.isArchived(job));
+        this.setData({ completed: completed || null });
+        // A job can finish after /home was read. Refresh once to update topic progress.
+        if (done.some(job => !archives.has(job.session_id))) this.load();
+      }
     } catch (e) { if (current()) this.setData({ error: e.message }); }
     finally { if (current()) { this.setData({ loading: false, saving: false }); this.refreshLater(); } }
   },
@@ -152,8 +162,10 @@ Page({
     const current = reader.startLoad(this);
     this.setData({ saving: true, error: '' });
     try {
-      await api.request('/api/interviews/' + job.session_id + '/finish-background', { method: 'POST', data: { rebase: job.status === 'conflict' } });
-      if (current()) this.load();
+      const result = await api.request('/api/interviews/' + job.session_id + '/finish-background', { method: 'POST', data: { rebase: job.status === 'conflict' } });
+      if (!current()) return;
+      if (finishing.isArchived(result)) finishing.notifyArchive(api.getUserId(), result);
+      this.load();
     } catch (e) { if (current()) { this.setData({ saving: false, error: e.message }); this.refreshLater(); } }
   },
   onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); }

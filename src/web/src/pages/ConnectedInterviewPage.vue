@@ -2,8 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import * as workflow from '../lib/workflow-api.js';
 import { getAuthToken } from '../lib/api.js';
+import { ARCHIVED_WITHOUT_STORY, isArchivedInterview } from '../lib/interview-archive.js';
 import { validateInterviewPhoto } from '../lib/interview-photo.js';
-import { finishingHomeUrl, homeUrl, interviewUrl, loginUrl, organizingUrl, storyUrl } from '../lib/workflow-navigation.js';
+import { finishingHomeUrl, historyUrl, homeUrl, interviewUrl, loginUrl, organizingUrl, storyUrl } from '../lib/workflow-navigation.js';
 import { navigate } from '../lib/navigation.js';
 import { useConnectedVoice } from '../composables/connected-voice.js';
 import VoiceRing from '../components/VoiceRing.vue';
@@ -55,10 +56,11 @@ const entryDescription = computed(() => topic.value?.description?.trim() || '和
 const home = computed(() => homeUrl(topic.value?.chapter_id || chapterId || undefined));
 const back = computed(() => targetStoryId.value ? storyUrl(targetStoryId.value) : home.value);
 const backLabel = computed(() => targetStoryId.value ? '返回故事' : '返回访谈首页');
-const finished = computed(() => ['completed', 'writing_pending', 'revision_conflict'].includes(status.value));
+const archived = computed(() => status.value === ARCHIVED_WITHOUT_STORY);
+const finished = computed(() => archived.value || ['completed', 'writing_pending', 'revision_conflict'].includes(status.value));
 const pendingReply = computed(() => status.value === 'reply_pending');
 const legacyReadOnly = computed(() => sessionLoaded.value && sessionId.value && !topic.value && !isGlobal.value
-  && status.value !== 'completed'
+  && !archived.value && status.value !== 'completed'
   && !(status.value === 'writing_pending' && ['memory_update', 'summary'].includes(nextNode.value)));
 const hasNarration = computed(() => messages.value.some(message => message.role === 'user'));
 const hasWrittenNarration = computed(() => messages.value.some(message => message.role === 'user'
@@ -108,7 +110,7 @@ const availableEntryModes = computed(() => {
   if (!entryChosen.value) return entryModes;
   return entryModes.filter(entry => entry.mode === (textMode.value ? 'text' : 'voice'));
 });
-const previewingPhoto = computed(() => !entryChosen.value && !!selectedPhoto.value);
+const previewingPhoto = computed(() => !finished.value && !entryChosen.value && !!selectedPhoto.value);
 const photoBusy = computed(() => loading.value || busy.value || checkingPhoto.value || voiceSettling.value);
 const canChoosePhoto = computed(() => inputReady.value && ((showTextChat.value && !paused.value)
   || (pausedCall.value && !voiceSettling.value && !pausedPhotoId.value)));
@@ -259,7 +261,7 @@ function acceptSession(value) {
   }
   targetStoryId.value = target;
   messages.value = value.messages;
-  status.value = value.status;
+  status.value = isArchivedInterview(value) ? ARCHIVED_WITHOUT_STORY : value.status;
   nextNode.value = value.next_node || null;
   sessionLoaded.value = true;
   completedStoryId = value.story_id ? String(value.story_id) : '';
@@ -346,7 +348,7 @@ async function load() {
       if (!current(version)) return;
       restoreDraft();
       await sync(version);
-      if (current(version) && targetStoryId.value) await loadTargetStory(version);
+      if (current(version) && targetStoryId.value && !archived.value) await loadTargetStory(version);
       return;
     }
     if (targetStoryId.value) {
@@ -591,13 +593,13 @@ async function finish({ callSaved = false } = {}) {
     // for the same account/session so returning never waits on the graph lock.
     if (!alive || authChanged.value || owner !== finishingOwner || owner !== getAuthToken()
         || sessionId.value !== finishingSessionId) return;
-    if (String(result?.session_id) !== finishingSessionId || !['running', 'completed'].includes(result?.status)) {
+    if (String(result?.session_id) !== finishingSessionId || !['running', 'completed', ARCHIVED_WITHOUT_STORY].includes(result?.status)) {
       throw new Error(result?.error || (result?.status === 'conflict'
         ? '原故事已有更新，讲述已保留，请返回故事查看后重试。'
         : '尚未开始整理，讲述已保留，请重试。'));
     }
     acceptedFinish = { owner: finishingOwner, sessionId: finishingSessionId, navigated: false,
-      url: finishingHomeUrl(finishingSessionId, {
+      url: isArchivedInterview(result) ? home.value : finishingHomeUrl(finishingSessionId, {
         chapterId: result.selected_topic?.chapter_id || topic.value?.chapter_id || chapterId || undefined,
         storyId: targetStoryId.value || undefined,
       }) };
@@ -745,6 +747,7 @@ onBeforeUnmount(() => {
         <h1>{{ title }}</h1>
         <button type="button" class="connected-text-finish" :disabled="!canFinish" data-testid="finish-interview" @click="finish">结束并整理</button>
       </template>
+      <span v-else-if="archived" class="prototype-interview-label">访谈记录</span>
       <span v-else-if="!showVoice && !showEntryChoice && !isGlobal" class="prototype-interview-label">{{ targetStoryId ? '补充故事' : entryPreview ? '章节访谈' : textMode ? '文字讲述' : '语音讲述' }}</span>
     </header>
     <section v-if="invalid || authChanged" class="prototype-interview-unavailable">
@@ -840,7 +843,7 @@ onBeforeUnmount(() => {
         <section v-if="!showVoice" class="prototype-interview-topic">
           <p v-if="chapterTitle && topic" class="prototype-interview-chapter">{{ chapterTitle }}</p>
           <h1>{{ title }}</h1>
-          <p v-if="targetStoryId" class="prototype-interview-description" data-testid="supplement-target">补充《{{ targetStoryTitle || title }}》，整理后会更新这篇故事。</p>
+          <p v-if="!archived && targetStoryId" class="prototype-interview-description" data-testid="supplement-target">补充《{{ targetStoryTitle || title }}》，整理后会更新这篇故事。</p>
           <p v-else-if="isGlobal && !sessionId" class="prototype-interview-description">想起点什么随时可以从这里开始，不用再回去找讲述的章节。如果有上次没有讲完的经历，我会提醒您具体讲到哪里了。</p>
           <p v-else-if="!sessionId && topic?.description" class="prototype-interview-description">{{ topic.description }}</p>
         </section>
@@ -870,6 +873,9 @@ onBeforeUnmount(() => {
           <p v-if="loading" role="status">正在读取讲述…</p>
           <div v-for="message in messages" :key="message.id" class="prototype-interview-caption" data-testid="message">
             <span>{{ message.role === 'user' ? '我' : '小暖' }}</span>
+            <template v-if="archived">
+              <ConnectedInterviewPhoto v-for="(mediaId, index) in message.image_ids || []" :key="mediaId" :session-id="sessionId" :media-id="mediaId" :index="index" zoomable />
+            </template>
             <p style="white-space: pre-wrap">{{ message.content }}</p>
           </div>
           <div v-if="sessionId && (!finished || legacyReadOnly)" class="prototype-topic-note">
@@ -926,6 +932,7 @@ onBeforeUnmount(() => {
             <p class="prototype-topic-note-hint">这段旧讲述没有所属话题，原内容仍然保留。</p>
             <a class="prototype-interview-action" :href="home" data-testid="legacy-select-topic">选话题开始新访谈</a>
           </template>
+          <a v-else-if="archived" class="prototype-interview-action" :href="historyUrl(sessionId)" data-testid="interview-result">查看访谈记录</a>
           <a v-else-if="finished" class="prototype-interview-action" :href="resultUrl()" data-testid="interview-result">{{ status === 'completed' ? '查看故事' : '继续整理' }}</a>
           <template v-else>
             <button v-if="pendingReply || savePending" class="prototype-interview-action" type="button" :disabled="busy || loading" data-testid="retry-reply" @click="retry">{{ savePending ? '重试保存' : '重试回复' }}</button>
@@ -937,13 +944,13 @@ onBeforeUnmount(() => {
             <button v-else class="prototype-interview-action" type="button" :disabled="busy" data-testid="pause-interview" @click="pause">暂停</button>
             <button v-if="sessionId" class="prototype-interview-secondary" type="button" :disabled="!canFinish" data-testid="finish-interview" @click="finish">结束并整理</button>
             <p v-if="draft.trim()" class="prototype-topic-note-hint">发送这段文字后，就可以结束并整理。</p>
-            <p v-else-if="sessionId" class="prototype-topic-note-hint">结束并整理后，会生成故事并更新传记。也可以先暂停，之后继续聊。</p>
+            <p v-else-if="sessionId" class="prototype-topic-note-hint">有回忆可写时，小暖会整理成故事并更新传记。也可以先暂停，之后继续聊。</p>
           </template>
           <button v-if="!sessionId && error && !isGlobal" class="prototype-interview-secondary" type="button" :disabled="busy" @click="load">{{ targetStoryId ? '重新读取故事' : topicId ? '重新读取话题' : '重新读取章节' }}</button>
         </footer>
       </template>
     </template>
-    <input ref="photoInput" type="file" accept="image/*,.heic,.heif" hidden
+    <input v-if="!archived" ref="photoInput" type="file" accept="image/*,.heic,.heif" hidden
       aria-label="选择讲述图片" data-testid="photo-input" @change="selectPhoto">
   </main>
   <dialog v-if="showVoice" ref="callSummary" class="connected-call-summary" aria-labelledby="call-summary-title" aria-describedby="call-summary-description"

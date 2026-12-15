@@ -38,7 +38,7 @@ def test_transcript_preserves_multi_subject_answers_and_context_as_data():
     assert messages == before
 
 
-@pytest.mark.parametrize("user_text", [None, "", " \n ", "退出", " EXIT ", "Quit"])
+@pytest.mark.parametrize("user_text", [None, "", " \n "])
 def test_assistant_context_never_counts_as_user_material(user_text):
     messages = [AIMessage(id="1", content="请讲一段过去的经历。")]
     if user_text is not None:
@@ -46,6 +46,22 @@ def test_assistant_context_never_counts_as_user_material(user_text):
 
     with pytest.raises(ValueError, match="没有可整理的用户内容"):
         writing.build_writing_materials({"messages": messages})
+
+
+@pytest.mark.parametrize("text", ["退出", " EXIT ", "Quit"])
+def test_exit_command_only_supplies_no_draft_material(text):
+    messages = [AIMessage(id="1", content="过去住哪里？"), HumanMessage(id="2", content=text)]
+    assert writing.build_writing_materials({"messages": messages}) == []
+
+
+@pytest.mark.parametrize("raw", [
+    '{}', 'null', '{"title":"","body":""}', '{"status":"no_material","body":"已完成"}',
+    '{"status":"no_material","title":"故事","body":"不完整的回复"}', '{"status":"unknown"}',
+    '{"status":"no_material"',
+])
+def test_only_explicit_no_material_is_accepted_for_archiving(raw):
+    with pytest.raises(ValueError):
+        writing._parse_story_output(raw)
 
 
 def test_exit_filter_does_not_remove_words_inside_a_life_experience():

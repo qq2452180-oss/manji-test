@@ -41,6 +41,7 @@ coverage/
 .vite/
 playwright-report/
 test-results/
+miniprogram/project.private.config.json
 
 # Editor and operating system files
 .idea/

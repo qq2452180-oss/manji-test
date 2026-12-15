@@ -1,8 +1,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { getAuthToken } from '../lib/api.js';
+import { ARCHIVED_WITHOUT_STORY } from '../lib/interview-archive.js';
 import { ensureIdentity, getBackgroundFinish, normalizeId, startBackgroundFinish } from '../lib/workflow-api.js';
 
-const states = new Set(['running', 'completed', 'failed', 'conflict', 'idle']);
+const finishedStates = new Set(['completed', ARCHIVED_WITHOUT_STORY]);
+const states = new Set(['running', 'failed', 'conflict', 'idle', ...finishedStates]);
 const storagePrefix = 'manji.background-finishes.v1.';
 
 export function useBackgroundFinishing({ sessionId = '', onCompleted = () => {} } = {}) {
@@ -46,7 +48,7 @@ export function useBackgroundFinishing({ sessionId = '', onCompleted = () => {} 
     if (!value || String(value.session_id) !== id || !states.has(value.status)) throw new Error('暂时无法确认故事状态，请重试查看。');
     if (!valid(epoch)) return;
     update(id, { ...value, session_id: id, busy: false, authRequired: false });
-    if (value.status === 'completed') {
+    if (finishedStates.has(value.status)) {
       remember(id, true);
       if (!completed.has(id)) {
         completed.add(id);
@@ -107,7 +109,7 @@ export function useBackgroundFinishing({ sessionId = '', onCompleted = () => {} 
       if (!valid(epoch)) return;
       storageKey = storagePrefix + normalizeId(identity.user_id);
       const ids = stored();
-      for (const job of jobs.value) if (job.status !== 'completed') remember(job.session_id);
+      for (const job of jobs.value) remember(job.session_id, finishedStates.has(job.status));
       for (const id of ids) track(id);
     } catch (_) { /* The page's existing identity/read error remains authoritative. */ }
     if (valid(epoch) && initialSession) { track(initialSession); initialSession = ''; }

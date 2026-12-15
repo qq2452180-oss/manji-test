@@ -6,8 +6,9 @@ import WorkflowNav from '../components/WorkflowNav.vue';
 import { useBackgroundFinishing } from '../composables/background-finishing.js';
 import { getAuthToken } from '../lib/api.js';
 import { formatBasicInfo } from '../lib/basic-info.js';
+import { isArchivedInterview } from '../lib/interview-archive.js';
 import { getBasicInfo, getBirthDecades, getCatalog, getHome, normalizeId, saveBirthDecade } from '../lib/workflow-api.js';
-import { biographyUrl, homeUrl, interviewUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
+import { biographyUrl, historyUrl, homeUrl, interviewUrl, loginUrl, storyUrl } from '../lib/workflow-navigation.js';
 import { navigate } from '../lib/navigation.js';
 import '../styles/prototype-home.css';
 
@@ -25,13 +26,19 @@ const homeHeading = ref(null);
 const loading = ref(true), error = ref(''), privateError = ref(''), authRequired = ref(false);
 const showingProfile = computed(() => !loading.value && !error.value && !selection.value);
 const progress = ref([]), progressLoading = ref(false);
+const archivedIds = ref(new Set());
 const toldTopics = computed(() => progress.value.filter(item => item.story_id).map(item => ({
   chapterId: String(item.chapter_id), contentId: String(item.topic_id),
 })));
 let alive = true, version = 0, progressRequest = 0, occupationPoll;
 const finishSessionId = params.getAll('finish_session_id').length === 1 ? params.get('finish_session_id') : '';
 const finishing = useBackgroundFinishing({ sessionId: finishSessionId, onCompleted: () => loadProgress(version) });
-const { notices: finishNotices, completedGlobal } = finishing;
+const { completedGlobal } = finishing;
+const finishNotices = computed(() => {
+  // 等首页核对完归档记录再展示任务，避免迟到的失败提示盖过已归档的结果。
+  if (loading.value || progressLoading.value) return [];
+  return finishing.notices.value.filter(job => !isArchivedInterview(job) && !archivedIds.value.has(job.session_id));
+});
 function stopOccupationPoll() { window.clearTimeout(occupationPoll); }
 function scheduleOccupationPoll() {
   stopOccupationPoll();
@@ -75,7 +82,7 @@ async function load() {
   profileSummary.value = ''; profileError.value = false;
   occupationError.value = ''; occupationStatus.value = '';
   loading.value = true; error.value = ''; privateError.value = ''; authRequired.value = false; progress.value = [];
-  progressLoading.value = false;
+  progressLoading.value = false; archivedIds.value = new Set();
   try {
     const catalog = await getCatalog();
     if (!alive || epoch !== version) return;
@@ -101,6 +108,7 @@ async function loadProgress(epoch) {
     if (alive && epoch === version && request === progressRequest) {
       if (!Array.isArray(home.topic_progress)) throw new Error('话题进度暂时无法读取，请重试。');
       progress.value = home.topic_progress;
+      archivedIds.value = new Set((home.archived_interviews || []).map(item => String(item.session_id)));
       privateError.value = ''; authRequired.value = false;
       finishing.observeHome(home);
     }
@@ -154,10 +162,14 @@ onBeforeUnmount(() => { alive = false; ++version; stopOccupationPoll(); window.r
 </script>
 <template>
   <main class="prototype-home connected-home" :class="{ 'is-choosing-profile': showingProfile }" data-testid="connected-home-page">
-    <header class="prototype-home-header"><a class="prototype-brand" :href="homeUrl()"><svg class="prototype-time-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3" /></svg>慢记</a><span v-if="showingProfile" class="prototype-home-section">访谈</span></header>
+    <header class="prototype-home-header">
+      <a class="prototype-brand" :href="homeUrl()"><svg class="prototype-time-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3" /></svg>慢记</a>
+      <!-- 自由访谈可以早于年代选择，尚未填写资料时也要能找到归档记录。 -->
+      <a v-if="archivedIds.size || showingProfile" class="prototype-home-section" :href="historyUrl()">历史记录</a>
+    </header>
     <section class="prototype-home-intro"><h1 ref="homeHeading" tabindex="-1">{{ showingProfile ? '主人公资料' : '人生访谈' }}</h1></section>
     <div v-for="job in finishNotices" :key="job.session_id" class="connected-notice" :class="{ 'connected-error': !['running', 'idle'].includes(job.status) }" :role="job.status === 'running' ? 'status' : 'alert'" data-testid="background-finish-notice">
-      <template v-if="job.status === 'running'">讲述已保存，整理好后{{ job.selected_topic ? '可以从原话题查看。' : '可以在传记中查看。' }}</template>
+      <template v-if="job.status === 'running'">讲述已保存，正在整理。</template>
       <template v-else>
         {{ job.selected_topic?.title ? `《${job.selected_topic.title}》：` : '' }}{{ job.error || '讲述已保留，可以继续整理。' }}
         <a v-if="job.authRequired" :href="loginUrl()">重新登录后继续</a>

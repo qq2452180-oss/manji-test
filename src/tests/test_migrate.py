@@ -52,6 +52,7 @@ SCHEMA_FILES = (
     "content/0024_topic_source.sql",
     "content/0025_chapter_decade_title.sql",
     "content/0026_biography_cover.sql",
+    "interview/0027_archive_without_story.sql",
 )
 BUSINESS_TABLES = {
     "users", "interview_sessions", "media", "user_profiles", "life_events", "chapter", "story", "topic", "story_revisions", "biography", "rtc_calls",
@@ -384,7 +385,7 @@ def test_schema_check_requires_application_tables(database_url, table):
 @pytest.mark.parametrize("table,column", [
     ("story", "summary"), ("user_profiles", "profile_data"), ("life_events", "summary"),
     ("chapter", "is_enabled"), ("chapter", "decade_title"), ("topic", "description"),
-    ("topic", "source"), ("user_basic_info", "real_name"),
+    ("topic", "source"), ("user_basic_info", "real_name"), ("interview_sessions", "archived_without_story"),
 ])
 def test_schema_check_detects_missing_application_column(database_url, table, column):
     with psycopg.connect(database_url, autocommit=True) as connection:
@@ -514,7 +515,7 @@ def test_rtc_metadata_upgrade_preserves_existing_interview_and_story(database_ur
                 (owner, chapter),
             ).fetchone()
         assert apply_migrations(connection) == current_versions()[10:]
-        assert connection.execute("SELECT * FROM interview_sessions").fetchall() == [session]
+        assert connection.execute("SELECT * FROM interview_sessions").fetchall() == [(*session, False)]
         assert connection.execute("SELECT * FROM story").fetchall() == [story]
         assert connection.execute("SELECT COUNT(*) FROM rtc_calls").fetchone() == (0,)
         assert apply_migrations(connection) == []

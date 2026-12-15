@@ -199,7 +199,11 @@ class InterviewSessionManager:
 
         # 3. 已结束会话从持久化结果定位下一步；完成的会话直接恢复到终点。
         last_node = "interview"
-        if state["interview_finished"] and self._stories is not None:
+        if record.get("archived_without_story"):
+            # 归档是独立终态，没有故事也无需再次进入成文节点。
+            state["archived_without_story"] = True
+            last_node = "writing"
+        elif state["interview_finished"] and self._stories is not None:
             try:
                 story = self._stories.get_by_session(record["user_id"], session_id)
             except psycopg.Error as exc:

@@ -565,6 +565,31 @@ describe('connected text interview', () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith(finishingHomeUrl('41', { chapterId: '3' }));
   });
 
+  it('accepts an already archived job without requiring a story id', async () => {
+    api.getInterview.mockResolvedValue(globalSession([globalOpening, answer, reply], { status: 'interview_replied' }));
+    api.startBackgroundFinish.mockResolvedValueOnce({ session_id: '41', status: 'archived_without_story' });
+    const page = open('?session_id=41'); await resume(page);
+    await page.get('[data-testid="finish-interview"]').trigger('click'); await flushPromises();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('./index.html');
+    expect(page.find('[role="alert"]').exists()).toBe(false);
+  });
+
+  it.each([
+    { selected_topic: null, interview_scope: 'global' }, { selected_topic: null }, { target_story_id: '81' },
+  ])('opens an archived session as a read-only record with %j', async extra => {
+    api.getInterview.mockResolvedValue(session([opening, answer, reply], { status: 'archived_without_story', ...extra }));
+    const page = open('?session_id=41'); await flushPromises();
+    expect(page.text()).toContain(answer.content);
+    expect(page.text()).not.toContain('没有生成故事');
+    expect(page.text()).not.toContain('整理后会更新');
+    expect(page.get('[data-testid="interview-result"]').attributes('href')).toBe('./history.html?session_id=41');
+    expect(page.find('textarea, input, [data-testid="finish-interview"], [data-testid="start-voice-interview"], [data-testid="start-text-interview"]').exists()).toBe(false);
+    expect(api.getStory).not.toHaveBeenCalled();
+    expect(api.startBackgroundFinish).not.toHaveBeenCalled();
+    expect(api.startInterview).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('ignores an accepted finish result after the account changes', async () => {
     api.getInterview.mockResolvedValue(session([opening, answer, reply], { status: 'interview_replied' }));
     const pending = deferred(); api.startBackgroundFinish.mockReturnValueOnce(pending.promise);

@@ -352,11 +352,13 @@ class InterviewService:
             return self._run_interview(session_id)
 
     def finish(self, user_id: int, session_id: str, *, rebase: bool = False) -> dict:
-        """用户要求成文后保存故事、更新记忆，并将故事融入传记。"""
+        """结束并整理本次讲述。仅有访谈操作的会话保留问答，归档后不再成文。"""
         with self._session_manager.available_for_input(session_id, user_id):
             self._session_manager.require_saved(session_id)
             config = graph_config(session_id)
             snapshot = self.graph.get_state(config)
+            if snapshot.values.get("archived_without_story"):
+                return _build_session_response(session_id, snapshot.values)
             if rebase:
                 revision_id = snapshot.values.get('revision_id')
                 if not revision_id:
@@ -526,6 +528,8 @@ def _build_session_response(session_id: str, state: WorkflowState) -> dict:
     }
     if state.get('target_story_id'):
         common['target_story_id'] = state['target_story_id']
+    if state.get("archived_without_story"):
+        return {**common, "status": "archived_without_story", "next_node": None}
     if state.get('revision_status') == 'conflict':
         return {**common, 'status': 'revision_conflict', 'next_node': 'writing'}
     # 读取会话和重新进入同一篇故事的补充时，都要识别已保存、尚未回复的图文。

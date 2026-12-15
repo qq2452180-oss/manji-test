@@ -32,6 +32,7 @@ REQUIRED_COLUMNS = {
     "media": {"id", "user_id", "session_id", "file_path", "create_time"},
     "interview_sessions": {
         "id", "user_id", "resume_mode", "context", "create_time", "update_time", "finish_time",
+        "archived_without_story",
     },
     "story": {
         "id", "user_id", "title", "body", "summary", "create_time", "chapter_id",

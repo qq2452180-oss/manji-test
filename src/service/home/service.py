@@ -7,7 +7,7 @@ import psycopg
 from ..interview.repository import InterviewSessionRepository
 from ..story import StoryRepository, StoryVersionConflict
 from ..biography import BiographyService, BiographyVersionConflict
-from .progress import TopicProgressRepository
+from .progress import TopicProgressRepository, valid_topic
 
 
 class HomeError(ValueError):
@@ -30,12 +30,14 @@ class HomeService:
     def get_home(self, user_id: int) -> dict:
         try:
             interview = self._interviews.latest_unfinished(user_id)
+            archived = self._interviews.list_archived(user_id)
             stories = self._stories.list_recent(user_id)
             topic_progress = self._progress.list_progress(user_id) if self._progress else []
         except psycopg.Error as exc:
             raise HomeError("主页暂时无法读取，请稍后重试", 503) from exc
         unfinished = None
-        if interview is not None:
+        # 两次读取之间，后台整理可能刚好归档了这场访谈。
+        if interview is not None and not any(row["session_id"] == str(interview["id"]) for row in archived):
             preview = next((
                 message["data"]["content"] for message in reversed(interview["context"])
                 if message["type"] == "ai" and message["data"]["content"]
@@ -50,7 +52,14 @@ class HomeService:
                 "preview": preview[:100],
                 "needs_processing": bool(interview.get("needs_processing", False)),
             }
-        return {"unfinished_interview": unfinished, "stories": stories, "topic_progress": topic_progress}
+        home = {"unfinished_interview": unfinished, "stories": stories, "topic_progress": topic_progress}
+        if archived:
+            home["archived_interviews"] = [{
+                "session_id": row["session_id"], "status": "archived_without_story",
+                "selected_topic": valid_topic(row["selected_topic"]), "update_time": row["update_time"],
+                **({"target_story_id": row["target_story_id"]} if row["target_story_id"] is not None else {}),
+            } for row in archived]
+        return home
 
     def get_story(self, user_id: int, story_id: int) -> dict:
         try:

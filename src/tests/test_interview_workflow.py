@@ -228,7 +228,7 @@ def test_four_node_graph_generates_one_opening_and_pauses_after_each_reply(flow)
     }
     assert {(edge.source, edge.target) for edge in graph.edges} == {
         ("__start__", "interview"), ("interview", "interview"), ("interview", "writing"),
-        ("writing", "memory_update"),
+        ("writing", "memory_update"), ("writing", "__end__"),
         ("memory_update", "summary"), ("summary", "__end__"),
     }
 
@@ -1378,13 +1378,11 @@ def test_api_start_assembles_real_memory_service_for_topic_and_global_interviews
     flow.inputs.build.assert_not_called()
 
 
-@pytest.mark.parametrize("input_kind", ["opening", "photo", "exit"])
+@pytest.mark.parametrize("input_kind", ["opening", "photo"])
 def test_finish_without_user_materials_keeps_session_open_for_a_later_valid_story(flow, input_kind):
     session_id = flow.service.start(1, topic_id=TOPIC_ID)["session_id"]
     if input_kind == "photo":
         flow.service.upload_photo(1, session_id, BytesIO(b"offline photo"), "")
-    elif input_kind == "exit":
-        flow.service.submit_text(1, session_id, "退出")
     before = deepcopy(snapshot(flow, session_id).values)
     saved = deepcopy(flow.repository.rows[int(session_id)])
     prior_status = flow.service.get_session(1, session_id)["status"]
@@ -1416,6 +1414,57 @@ def test_finish_without_user_materials_keeps_session_open_for_a_later_valid_stor
     supplied = [json.loads(text) for role, text in flow.writer.call_args.args[0] if role == "user"]
     assert len(supplied) == 1
     assert [message["text"] for message in supplied[0]["messages"] if message["role"] == "user"] == [original]
+
+
+@pytest.mark.parametrize("text, model_calls", [("今天不想聊这个，我刚才说过什么", 1), ("退出", 0)])
+def test_archive_skips_story_and_all_postprocessing_even_after_restart(biography_flow, text, model_calls):
+    flow = biography_flow
+    session_id = flow.service.start(1)["session_id"]
+    flow.service.submit_text(1, session_id, text)
+    before = flow.service.get_session(1, session_id)["messages"]
+    flow.writer.return_value = '{"status":"no_material"}'
+
+    def archive(uid, sid, *, revision_attempt):
+        row = flow.repository.rows[sid]
+        assert row["user_id"] == uid and row["finish_time"] is not None
+        row["archived_without_story"] = True
+        return True
+
+    flow.story_repository.archive_without_story = Mock(side_effect=archive)
+    result = flow.service.finish(1, session_id)
+    assert result["status"] == "archived_without_story" and "story_id" not in result
+    assert result["next_node"] is None
+    for restart in (False, True):
+        if restart:
+            flow.rebuild()
+        view = flow.service.get_session(1, session_id)
+        assert snapshot(flow, session_id).next == ()
+        assert view["status"] == result["status"] and view["messages"] == before
+        assert flow.service.finish(1, session_id) == result
+        with pytest.raises(InterviewError, match="已结束"):
+            flow.service.submit_text(1, session_id, "不应追加")
+    flow.story_repository.archive_without_story.assert_called_once_with(1, int(session_id), revision_attempt=None)
+    assert flow.writer.call_count == model_calls
+    flow.story_repository.create.assert_not_called()
+    flow.profiles.update_profile.assert_not_called()
+    flow.events.update_life_events.assert_not_called()
+    flow.summarizer.assert_not_called()
+    flow.merger.assert_not_called()
+
+
+def test_archive_storage_failure_keeps_writing_retryable(biography_flow):
+    flow = biography_flow
+    session_id = flow.service.start(1)["session_id"]
+    flow.service.submit_text(1, session_id, "先不说了")
+    flow.writer.return_value = '{"status":"no_material"}'
+    flow.story_repository.archive_without_story = Mock(side_effect=[psycopg.OperationalError(), True])
+    with pytest.raises(InterviewError) as failure:
+        flow.service.finish(1, session_id)
+    assert failure.value.status_code == 503
+    assert flow.service.get_session(1, session_id)["status"] == "writing_pending"
+    assert flow.service.finish(1, session_id)["status"] == "archived_without_story"
+    flow.story_repository.create.assert_not_called()
+    flow.merger.assert_not_called()
 
 
 @pytest.mark.parametrize("mode", ["voice", "text"])

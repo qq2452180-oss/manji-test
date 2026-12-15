@@ -100,18 +100,9 @@
 .connected-text-bubble .connected-interview-photo + p { padding-top:3px; }
 .connected-text-saved { display:block; color:#756858; text-align:right; font-size:.85em; }
 
-/* 只在第一句提问时显示插图，发送后腾出空间给对话。 */
 .is-text-screen:not(.is-text-compact) .connected-text-messages:has(> .is-assistant:only-child) {
-  padding-top:0;
   text-align:center;
   text-wrap:balance;
-}
-.is-text-screen:not(.is-text-compact) .connected-text-messages:has(> .is-assistant:only-child)::before {
-  content:'';
-  display:block;
-  height:min(24dvh,210px);
-  margin:0 calc(-1 * var(--gutter)) clamp(12px,5dvh,48px);
-  background:linear-gradient(transparent 25%,var(--prototype-paper)),url('../assets/prototype-memories/hometown.webp') center 56%/cover;
 }
 .is-text-screen:not(.is-text-compact) .is-assistant:only-child { font-size:calc(22px * var(--manji-text-scale,1)); font-weight:500; }
 .is-text-screen:not(.is-text-compact) .is-assistant:only-child .connected-text-sender { justify-content:center; margin-bottom:12px; }

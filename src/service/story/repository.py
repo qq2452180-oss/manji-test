@@ -19,6 +19,58 @@ class StoryRepository(StoryRevisionRepository):
         return psycopg.connect(self._database_url, row_factory=dict_row, connect_timeout=5)
 
     @staticmethod
+    def _lock_source(connection, user_id: int, source_session_id: str) -> None:
+        # 同一来源的成文与无稿归档互斥，包括不同服务进程的迟到结果。
+        connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"manji:story:{user_id}:{source_session_id}",),
+        )
+
+    def archive_without_story(
+        self, user_id: int, session_id: int, *, revision_attempt: int | None = None,
+    ) -> bool:
+        """仅归档本人已结束且还没有成稿的访谈，补充状态与会话一起提交。"""
+        source = str(session_id)
+        with self._connect() as connection:
+            self._lock_source(connection, user_id, source)
+            session = connection.execute(
+                "SELECT archived_without_story FROM interview_sessions "
+                "WHERE id = %s AND user_id = %s AND finish_time IS NOT NULL FOR UPDATE",
+                (session_id, user_id),
+            ).fetchone()
+            if session is None:
+                return False
+            if session["archived_without_story"]:
+                return True
+            if connection.execute(
+                "SELECT 1 FROM story WHERE user_id = %s AND source_session_id = %s", (user_id, source),
+            ).fetchone():
+                return False
+
+            # apply_revision 也在写入候选前锁定这条记录。已生成的候选（包括冲突稿）必须保留。
+            revision = connection.execute(
+                "SELECT id, attempt, status, applied_version, title, body FROM story_revisions "
+                "WHERE user_id = %s AND source_session_id = %s FOR UPDATE", (user_id, source),
+            ).fetchone()
+            if revision_attempt is not None and (revision is None or revision["attempt"] != revision_attempt):
+                # 原稿冲突后用户已重新整理，上一轮的无素材结果不能终止新一轮补充。
+                return False
+            if revision is not None:
+                if (revision["status"] not in {"interviewing", "pending"}
+                        or revision["applied_version"] is not None
+                        or revision["title"] is not None or revision["body"] is not None):
+                    return False
+                connection.execute(
+                    "UPDATE story_revisions SET status = 'archived_without_story', "
+                    "update_time = CURRENT_TIMESTAMP WHERE id = %s", (revision["id"],),
+                )
+            connection.execute(
+                "UPDATE interview_sessions SET archived_without_story = TRUE, update_time = CURRENT_TIMESTAMP "
+                "WHERE id = %s AND user_id = %s", (session_id, user_id),
+            )
+            return True
+
+    @staticmethod
     def _validate_photo_layout(body: str, layout: list[dict]) -> tuple[list[dict], set[int]]:
         if not isinstance(layout, list):
             raise ValueError("故事配图格式无效")
@@ -74,11 +126,12 @@ class StoryRepository(StoryRevisionRepository):
                 if {row["id"] for row in owned_media} != media_ids:
                     raise ValueError("故事配图不属于当前用户和访谈")
             if source_session_id is not None:
-                # 进程内的会话锁无法覆盖多个服务进程；只在落库阶段串行同一来源。
-                connection.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                    (f"manji:story:{user_id}:{source_session_id}",),
-                )
+                self._lock_source(connection, user_id, source_session_id)
+                if connection.execute(
+                    "SELECT 1 FROM interview_sessions WHERE user_id = %s AND id::text = %s "
+                    "AND archived_without_story", (user_id, source_session_id),
+                ).fetchone():
+                    raise ValueError("访谈已归档，不再生成故事")
                 existing = connection.execute(
                     "SELECT id FROM story WHERE user_id = %s AND source_session_id = %s "
                     "ORDER BY id DESC LIMIT 1", (user_id, source_session_id),
@@ -110,7 +163,8 @@ class StoryRepository(StoryRevisionRepository):
             ).fetchone()
             if story is not None:
                 original = connection.execute(
-                    'SELECT original_story FROM story_revisions WHERE user_id = %s AND story_id = %s ORDER BY id LIMIT 1',
+                    'SELECT original_story FROM story_revisions WHERE user_id = %s AND story_id = %s '
+                    "AND status <> 'archived_without_story' ORDER BY id LIMIT 1",
                     (user_id, story['story_id']),
                 ).fetchone()
                 if original is not None:

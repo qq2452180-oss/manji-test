@@ -131,6 +131,54 @@ test('an uncertain voice stop requires record reconciliation and blocks writing'
   assert.equal(visited.length, 0);
 });
 
+for (const timeout of [false, true]) {
+  test('a terminal archive ' + (timeout ? 'after a timed-out submit' : 'returned by submit') + ' needs no further polling', async t => {
+    const session = writableSession('text');
+    const calls = [];
+    const { page, visited } = pageFor(t, {
+      session,
+      request(path, options) {
+        assert.equal(path, '/api/interviews/15/finish-background');
+        calls.push(options ? options.method : 'GET');
+        if (timeout && options) throw new Error('响应超时');
+        return { session_id: '15', status: 'archived_without_story' };
+      },
+    });
+    await page.refresh();
+    await page.finish();
+    assert.equal(page.data.error, '');
+    assert.deepEqual(calls, timeout ? ['POST', 'GET'] : ['POST']);
+    assert.deepEqual(visited, ['/pages/home/index']);
+    assert.deepEqual(finishing.list('7'), []);
+    assert.equal(finishing.takeArchive('8'), undefined);
+    assert.deepEqual(finishing.takeArchive('7'), { session_id: '15' });
+    assert.equal(finishing.takeArchive('7'), undefined);
+  });
+}
+
+test('an archived supplement remains read-only when opened through its original interview link', async t => {
+  const session = { ...writableSession('text'), status: 'archived_without_story', target_story_id: 8 };
+  const { page, visited } = pageFor(t, { session, request() { assert.fail('must not write'); } });
+  page.onLoad({ session_id: '15', story_id: '8' });
+  page._visible = true;
+  finishing.remember('7', '15');
+  await page.refresh();
+  assert.equal(page.data.messages.length, 3);
+  assert.equal(page.data.archived, true);
+  assert.equal(page.data.closed, true);
+  assert.equal(page.data.readOnly, true);
+  assert.equal(page.data.canFinish, false);
+  assert.equal(page.data.storyId, '');
+  assert.equal(page.data.retryLabel, '');
+  await page.startText();
+  await page.startVoice();
+  await page.finish();
+  page.trackFinish();
+  assert.equal(page.data.error, '');
+  assert.deepEqual(finishing.list('7'), []);
+  assert.deepEqual(visited, []);
+});
+
 test('a hidden page remembers a newly allocated session without starting the microphone on return', async t => {
   let complete, opened = 0, posts = 0;
   const session = writableSession('voice');

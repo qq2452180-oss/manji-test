@@ -394,7 +394,7 @@ describe('connected catalog and saved writing', () => {
     if (expected) expect(navigate).toHaveBeenCalledExactlyOnceWith(expected);
     else {
       expect(navigate).not.toHaveBeenCalled();
-      expect(wrapper.get('[data-testid="background-finish-notice"]').text()).toContain('可以从原话题查看');
+      expect(wrapper.get('[data-testid="background-finish-notice"]').text()).toContain('讲述已保存，正在整理。');
       expect(api.getBackgroundFinish).toHaveBeenCalledWith('12');
       expect(api.startBackgroundFinish).not.toHaveBeenCalled();
     }
@@ -657,6 +657,46 @@ describe('connected catalog and saved writing', () => {
     await flushPromises();
     expect(wrapper.get('a[href="./index.html?finish_session_id=12"]').text()).toContain('继续整理');
     expect(wrapper.find('a[href="./interview.html?session_id=12"]').exists()).toBe(false);
+  });
+
+  it('keeps archived free interviews accessible before a member has chosen a birth decade', async () => {
+    setAuthToken('test-owner');
+    api.getCatalog.mockResolvedValue({ birth_decade: null, chapters: [] });
+    const wrapper = mount(ConnectedHomePage); await flushPromises();
+    expect(wrapper.get('header a[href="./history.html"]').text()).toBe('历史记录');
+    expect(api.getHome).not.toHaveBeenCalled();
+    expect(api.getBasicInfo).not.toHaveBeenCalled();
+    expect(api.getBackgroundFinish).not.toHaveBeenCalled();
+  });
+
+  it('lists archived interviews separately from stories even when there is no active interview', async () => {
+    setAuthToken('test-owner');
+    history.replaceState(null, '', '/web/history.html');
+    api.getHome.mockResolvedValue({ unfinished_interview: null, stories: [], archived_interviews: [
+      { session_id: '12', status: 'archived_without_story', selected_topic: { title: '小时候的家' }, update_time: '2026-12-11T10:00:00+08:00' },
+      { session_id: '13', archived_without_story: true, selected_topic: null },
+    ] });
+    const wrapper = mount(ConnectedHistoryPage); await flushPromises();
+    expect(wrapper.get('a[href="./history.html?session_id=12"]').text()).toContain('小时候的家');
+    expect(wrapper.get('a[href="./history.html?session_id=12"]').text()).toContain('2026');
+    expect(wrapper.get('a[href="./history.html?session_id=13"]').text()).toContain('自由访谈');
+    expect(wrapper.text()).not.toContain('未生成故事');
+    expect(wrapper.text()).not.toContain('还没有讲述记录');
+    expect(api.startBackgroundFinish).not.toHaveBeenCalled();
+  });
+
+  it.each([{ status: 'archived_without_story' }, { archived_without_story: true }])('shows archived messages and photos without a continuation action for %j', async result => {
+    setAuthToken('test-owner');
+    history.replaceState(null, '', '/web/history.html?session_id=12');
+    api.getInterview.mockResolvedValue({ session_id: '12', ...result, target_story_id: '31',
+      messages: [{ id: '1', role: 'user', content: '先聊到这里吧。', image_ids: ['9'] }] });
+    const wrapper = mount(ConnectedHistoryPage, { global: { stubs: { ConnectedInterviewPhoto: true } } });
+    await flushPromises();
+    expect(wrapper.text()).toContain('先聊到这里吧。');
+    expect(wrapper.text()).not.toContain('没有生成故事');
+    expect(wrapper.getComponent({ name: 'ConnectedInterviewPhoto' }).props()).toMatchObject({ sessionId: '12', mediaId: '9' });
+    expect(wrapper.findAll('a').map(item => item.attributes('href'))).toEqual(['./history.html']);
+    expect(api.startBackgroundFinish).not.toHaveBeenCalled();
   });
 
   it('offers login recovery on a saved history 401 without changing identity', async () => {

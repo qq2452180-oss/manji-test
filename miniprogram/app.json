@@ -1,5 +1,6 @@
 {
   "pages": [
+    "pages/web/index",
     "pages/home/index",
     "pages/login/index",
     "pages/interview/index",

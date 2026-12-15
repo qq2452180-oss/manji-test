@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f8f3ea">
+  <link rel="icon" href="data:,">
+  <title>慢记 · 章节访谈</title>
+  <style>
+    :root {
+      --paper: #f8f3ea;
+      --ink: #62564b;
+      --muted: #756a5e;
+      --accent: #c74708;
+      --outline: #b84007;
+      --rule: #ded4c8;
+      font: 100%/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+      -webkit-text-size-adjust: 100%;
+    }
+    * { box-sizing: border-box; }
+    body, h1, h2, p { margin: 0; }
+    [hidden] { display: none !important; }
+    button, textarea { color: inherit; font: inherit; }
+    button, a { cursor: pointer; touch-action: manipulation; }
+    button { padding: 0; border: 0; background: none; }
+    a { color: inherit; text-decoration: none; }
+    :focus-visible { outline: 3px solid var(--outline); outline-offset: 4px; }
+    h1:focus { outline: none; }
+    svg { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    main {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      padding: env(safe-area-inset-top) 22px calc(24px + env(safe-area-inset-bottom));
+      overflow: auto;
+      background: var(--paper);
+    }
+    header { display: flex; align-items: center; justify-content: space-between; flex: none; min-height: 68px; }
+    .back { display: inline-flex; align-items: center; gap: 4px; min-height: 48px; font-size: 1.25rem; }
+    h1 { font-size: 1.875rem; font-weight: 650; text-wrap: balance; }
+    #entry h1 { margin-top: 22px; font-size: clamp(1.5rem, 7.9vw, 1.875rem); }
+    #entry p { margin-top: 22px; padding-left: 16px; border-left: 3px solid #b88b2f; font-size: 1.0625rem; line-height: 1.9; }
+    .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 320px; margin: 60px auto 0; }
+    .action {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 56px;
+      padding: 12px 10px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: white;
+      font-size: 1rem;
+    }
+    .outline { color: var(--outline); background: transparent; box-shadow: inset 0 0 0 2px currentColor; }
+    .action:disabled { background: #e3dcd2; color: #665d54; cursor: default; }
+    @media (hover: hover) {
+      .action:not(.outline, :disabled):hover { background: var(--outline); }
+      .outline:hover { background: #f3e7d8; }
+      .back:hover, .topic:hover { color: var(--outline); }
+    }
+    .action:not(.outline):active { background: #a73806; }
+    .outline:active { background: #f3e7d8; }
+    @media (max-width: 350px) {
+      main { padding-inline: 18px; }
+      #entry h1 { margin-top: 18px; }
+      #entry p { font-size: 1rem; }
+    }
+    @media (min-width: 540px) {
+      body { display: grid; min-height: 100dvh; place-items: center; background: #f4f6fa; }
+      main {
+        width: 430px;
+        height: min(890px, 100dvh - 40px);
+        padding-block: 24px 34px;
+        border: 1px solid #dcd6cb;
+        border-radius: 42px;
+        box-shadow: 0 12px 40px #42311a0a;
+      }
+    }
+
+    /* 返回首页后，可以换一个章节和话题试讲。 */
+    .brand { display: flex; align-items: center; gap: 6px; font-size: 1.375rem; font-weight: 600; }
+    .note { color: var(--muted); font-size: .9375rem; }
+    h2 { margin: 24px 0 12px; font-size: 1.3125rem; font-weight: 600; }
+    #chapters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    #chapters button { min-height: 64px; border-radius: 11px; border: 1px solid #bcad97; background: #fffbf4; font-size: 1.125rem; font-weight: 600; }
+    #chapters button[aria-pressed="true"] { background: #f4e1c9; border-color: #83401e; box-shadow: inset 0 0 0 1px #83401e; color: #83401e; }
+    .topic { display: flex; align-items: center; gap: 14px; padding: 17px 0; border-top: 1px solid var(--rule); }
+    .topic strong { display: block; margin-bottom: 5px; font-size: 1.125rem; font-weight: 550; }
+    .topic svg { width: 18px; margin-left: auto; stroke-width: 1.6; }
+
+    /* 语音只演示双方字幕，不请求麦克风。 */
+    #voice { flex: 1; display: flex; flex-direction: column; justify-content: space-evenly; gap: 24px; padding-top: 20px; text-align: center; }
+    #voice h1 { margin-bottom: 6px; }
+    .ring, .ring::before, .ring::after { display: grid; place-items: center; border: 2px solid #bc9c6570; border-radius: 50%; }
+    .ring { position: relative; width: min(200px, 28dvh); aspect-ratio: 1; margin: 0 auto; color: #9b7d4b; }
+    .ring::before, .ring::after { content: ""; position: absolute; inset: 10%; }
+    .ring::after { inset: 20%; background: #e4d4b438; border-color: #bc9c6599; }
+    .ring svg { z-index: 1; width: 20%; height: 20%; stroke-width: 1.7; }
+    @keyframes breathe { 50% { transform: scale(1.07); } }
+    @media (prefers-reduced-motion: no-preference) {
+      .playing .ring { animation: breathe 2.8s ease-in-out infinite; }
+    }
+    #caption { min-height: 5.4em; font-size: 1.25rem; line-height: 1.8; text-wrap: balance; }
+    #voice .actions { margin: 0 auto; width: 100%; }
+    @media (max-height: 640px) {
+      #voice { padding-top: 4px; gap: 14px; }
+      .ring { width: min(134px, 24dvh); }
+    }
+
+    #text { display: flex; flex: 1; min-height: 400px; flex-direction: column; color: #302c26; }
+    #text h1 { font-size: 1.5rem; padding: 8px 0 16px; border-bottom: 1px solid var(--rule); }
+    #messages { flex: 1; overflow: auto; padding: 20px 0; }
+    .message { width: fit-content; max-width: 91%; margin-bottom: 18px; }
+    .message p { border-radius: 4px 18px 18px 18px; padding: 12px 16px; margin-top: 6px; background: #fffdf9; font-size: 1.1875rem; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .mine { margin-left: auto; text-align: right; }
+    .mine p { text-align: left; background: #f9e4d3; border-radius: 18px 4px 18px 18px; }
+    form { display: grid; gap: 10px; border-top: 1px solid var(--rule); padding-top: 12px; }
+    textarea { width: 100%; font-size: 1.125rem; padding: 12px; border: 1px solid #bcad97; border-radius: 9px; background: #fffdf9; resize: vertical; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <a class="back" href="#home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
+        <span>返回访谈首页</span>
+      </a>
+      <span class="brand" hidden>
+        <svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="10"/><path d="M14 8v6l4 3"/></svg>
+        慢记
+      </span>
+      <span class="note" id="mode"></span>
+    </header>
+
+    <section id="entry">
+      <h1 tabindex="-1">直接和小暖讲述您的经历</h1>
+      <p hidden>想起点什么随时可以从这里开始，不用再回去找讲述的章节。如果有上次没有讲完的经历，我会提醒您具体讲到哪里了。</p>
+      <nav class="actions" aria-label="选择讲述方式">
+        <a class="action" href="#voice">语音讲述</a>
+        <a class="action outline" href="#text">文字讲述</a>
+      </nav>
+    </section>
+
+    <section id="home" hidden>
+      <h1 tabindex="-1">人生访谈</h1>
+      <h2>想从哪里聊起？</h2>
+      <div id="chapters" role="group" aria-label="人生章节"></div>
+      <h2 id="topic-title"></h2>
+      <div id="topics"></div>
+      <a class="topic" href="#xiaonuan"><strong>和小暖聊聊</strong></a>
+    </section>
+
+    <section id="voice" hidden>
+      <div>
+        <h1 tabindex="-1">小暖</h1>
+        <p class="note" id="voice-status"></p>
+      </div>
+      <div class="ring" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>
+      </div>
+      <p id="caption" aria-live="polite"></p>
+      <div class="actions">
+        <button class="action" id="toggle">暂停</button>
+        <a class="action outline" href="#entry">结束</a>
+      </div>
+    </section>
+
+    <section id="text" hidden>
+      <h1 tabindex="-1"></h1>
+      <div id="messages" role="log" aria-label="与小暖的对话"></div>
+      <form>
+        <label for="answer" class="note">试写的内容只在本页显示</label>
+        <textarea id="answer" rows="2" placeholder="想到哪里，就写到哪里…"></textarea>
+        <button class="action" type="submit" disabled>发送这段文字</button>
+      </form>
+    </section>
+  </main>
+  <script>
+    const $ = selector => document.querySelector(selector);
+    const chapters = {
+      童年: [
+        ['童年居住的房屋样貌', '您小时候住的地方，推开门第一眼能看见什么？', '门前有棵枣树。每到秋天，我就盼着爷爷拿竹竿打枣。', '在那儿，您最常和谁待在一起？'],
+        ['第一次上学的经历', '第一天上学，您是怎么去学校的？', '姐姐牵着我的手，沿着河堤走了好长一段路。', '进了校门，哪件事让您印象最深？']
+      ],
+      少年: [
+        ['街头巷尾与集市上的见闻', '那时赶集，您最爱在哪个摊子前停下来？', '我最爱看师傅捏面人，几下就捏出一只小鸟。', '能讲讲当时让您看得入神的情景吗？'],
+        ['进厂当学徒的经历', '当学徒的第一天，师傅让您做了什么？', '他先让我认工具，把每一把扳手都摆回原处。', '您还记得师傅当时说了什么吗？']
+      ],
+      青年: [
+        ['第一份正式工作', '您第一天去上班，最先认识的是谁？', '是隔壁桌的王姐。她领我去食堂，还借了我一张饭票。', '那天还有哪件小事让您一直记着？'],
+        ['与爱人相识的过程', '您和爱人第一次见面是在哪里？', '在朋友家的小院里。那天下雨，我们都挤在屋檐底下。', '您还记得两个人说的第一句话吗？']
+      ],
+      退休前后: [
+        ['退休后的朋友圈子', '退休以后，您常和朋友们在哪儿碰面？', '我们每天清早在公园门口见，一起沿着湖边散步。', '你们在一起时最喜欢聊些什么？'],
+        ['退休后的旅游经历', '退休后第一次出远门，您去了哪儿？', '我和老伴坐了一夜火车，去看了惦记多年的大海。', '那趟旅途中，哪个画面您现在还记得？']
+      ]
+    };
+    const xiaonuan = ['和小暖聊聊', '最近有没有想起来的一段往事？', '昨天听到一首老歌，想起了以前一起唱歌的朋友。', '那时候，你们常在哪儿一起唱歌？'];
+    let chapterTopic = chapters.童年[0], topic = chapterTopic;
+    function chooseChapter(name) {
+      for (const button of $('#chapters').children) button.setAttribute('aria-pressed', button.textContent === name);
+      $('#topic-title').textContent = name + '的话题';
+      $('#topics').replaceChildren();
+      for (const item of chapters[name]) {
+        const [title, question] = item;
+        const link = document.createElement('a');
+        link.className = 'topic';
+        link.href = '#entry';
+        link.innerHTML = '<span><strong></strong><span class="note"></span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>';
+        link.querySelector('strong').textContent = title;
+        link.querySelector('.note').textContent = question;
+        link.onclick = () => { chapterTopic = item; };
+        $('#topics').append(link);
+      }
+    }
+    for (const name of Object.keys(chapters)) {
+      const button = document.createElement('button');
+      button.textContent = name;
+      button.onclick = () => chooseChapter(name);
+      $('#chapters').append(button);
+    }
+    chooseChapter('童年');
+
+    let timer, line;
+    function play(index) {
+      line = index;
+      const finished = line === 3;
+      $('#voice').classList.toggle('playing', !finished);
+      $('#voice h1').textContent = line === 2 ? '我' : '小暖';
+      $('#voice-status').textContent = finished ? '演示结束' : '字幕演示 · 不录音';
+      $('#caption').textContent = topic[line];
+      $('#toggle').textContent = finished ? '再看一次' : '暂停';
+      if (!finished) timer = setTimeout(() => play(line + 1), 5000);
+    }
+    $('#toggle').onclick = () => {
+      if ($('#voice').classList.contains('playing')) {
+        clearTimeout(timer);
+        $('#voice').classList.remove('playing');
+        $('#voice-status').textContent = '已暂停';
+        $('#toggle').textContent = '继续';
+      } else play(line === 3 ? 1 : line);
+    };
+
+    const drafts = new Map();
+    const answer = $('#answer');
+    const messages = $('#messages');
+    function addMessage(content, mine = false) {
+      const message = document.createElement('div');
+      message.className = mine ? 'message mine' : 'message';
+      message.textContent = mine ? '我' : '小暖';
+      const bubble = document.createElement('p');
+      bubble.textContent = content;
+      message.append(bubble);
+      messages.append(message);
+    }
+    function showText() {
+      const [title, question, , followUp] = topic;
+      $('#text h1').textContent = title;
+      if (!drafts.has(topic)) drafts.set(topic, { draft: '', replies: [] });
+      const { draft, replies } = drafts.get(topic);
+      messages.replaceChildren();
+      addMessage(question);
+      replies.forEach((text, index) => {
+        addMessage(text, true);
+        if (index === 0) addMessage(followUp);
+      });
+      answer.value = draft;
+      $('form button').disabled = !draft.trim();
+      messages.scrollTop = messages.scrollHeight;
+    }
+    answer.oninput = () => {
+      drafts.get(topic).draft = answer.value;
+      $('form button').disabled = !answer.value.trim();
+    };
+    $('form').onsubmit = event => {
+      event.preventDefault();
+      if (!answer.value.trim()) return;
+      const state = drafts.get(topic);
+      state.replies.push(answer.value.trim());
+      state.draft = '';
+      showText();
+      answer.focus();
+    };
+
+    function showPage() {
+      clearTimeout(timer);
+      const labels = { entry: '', home: '章节演示', voice: '语音讲述', text: '文字讲述' };
+      const hash = location.hash.slice(1);
+      const page = Object.hasOwn(labels, hash) ? hash : 'entry';
+      if (page === 'entry') topic = hash === 'xiaonuan' ? xiaonuan : chapterTopic;
+      const isXiaonuan = topic === xiaonuan;
+      $('#entry h1').textContent = isXiaonuan ? '和小暖聊聊' : '直接和小暖讲述您的经历';
+      $('#entry p').hidden = !isXiaonuan;
+      const entryLink = isXiaonuan ? '#xiaonuan' : '#entry';
+      $('#voice a').href = entryLink;
+      for (const section of document.querySelectorAll('main > section')) section.hidden = section.id !== page;
+      $('.brand').hidden = page !== 'home';
+      $('.back').hidden = page === 'home';
+      $('.back').href = page === 'entry' ? '#home' : entryLink;
+      $('.back span').textContent = page === 'entry' ? '返回访谈首页' : '返回讲述方式';
+      $('#mode').textContent = labels[page];
+      document.title = '慢记 · ' + (labels[page] || (isXiaonuan ? '和小暖聊聊' : '章节访谈'));
+      if (page === 'voice') play(1);
+      if (page === 'text') showText();
+      $('main').scrollTop = 0;
+      $('section:not([hidden]) h1').focus({ preventScroll: true });
+    }
+    window.addEventListener('hashchange', showPage);
+    showPage();
+  </script>
+</body>
+</html>
