@@ -1,6 +1,8 @@
 /* 照片开场与文字访谈共用标题栏和输入框。 */
 #app > main.prototype-interview.is-text-screen {
   --gutter:clamp(14px,5.2vw,24px);
+  position:fixed;
+  inset:var(--connected-text-top,0px) 0 auto;
   display:flex;
   flex-direction:column;
   width:min(100%,760px);

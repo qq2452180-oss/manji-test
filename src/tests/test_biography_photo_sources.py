@@ -27,6 +27,10 @@ def test_uploaded_image_can_be_read_from_the_saved_book_after_restart(guest_data
         success(client.post(path + "/photos", headers=headers, files={"photo": ("old.png", raw, "image/png")}), 201)
         uploaded = success(client.get(path, headers=headers))
         media_id = str(next(m["image_ids"][0] for m in uploaded["messages"] if m["image_ids"]))
+        saved = client.get(path + "/photos/" + media_id, headers=headers)
+        assert saved.status_code == 200 and saved.headers["content-type"] == "image/jpeg"
+        with Image.open(BytesIO(saved.content)) as jpeg:
+            assert jpeg.format == "JPEG" and jpeg.size == (5, 7) and jpeg.getpixel((0, 0))[2] > 240
         success(client.post(path + "/input", headers=headers, json={"text": "这是我和妹妹在家门前的合影。"}))
         success(client.post(path + "/finish", headers=headers))
         materials = json.loads(models.merger.call_args.args[0][-1][1])
@@ -44,7 +48,7 @@ def test_uploaded_image_can_be_read_from_the_saved_book_after_restart(guest_data
     with TestClient(app(guest_database, tmp_path)) as client:
         book = success(client.get("/api/biography", headers=headers))
         assert book == stored
-        assert client.get(path + "/photos/" + media_id, headers=headers).content == raw
+        assert client.get(path + "/photos/" + media_id, headers=headers).content == saved.content
         assert client.get(path + "/photos/" + media_id, headers=other).status_code == 404
         assert success(client.get("/api/biography", headers=other)).get("photos", []) == []
         edited = success(client.patch("/api/biography", headers=headers, json={

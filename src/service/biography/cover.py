@@ -64,7 +64,7 @@ class BiographyCoverService:
     ) -> dict:
         new_path = None
         if photo is not None:
-            new_path, _ = self._media.save_image_file(photo)
+            new_path, _ = self._media.save_image_file(photo, cover=True)
 
         try:
             with self._connect() as db:

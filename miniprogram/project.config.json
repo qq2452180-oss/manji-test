@@ -2,7 +2,7 @@
   "description": "慢记微信小程序（整站 WebView）",
   "projectname": "manji-webview",
   "compileType": "miniprogram",
-  "appid": "touristappid",
+  "appid": "wx2b6c5e9ee6d45d22",
   "miniprogramRoot": "./",
   "setting": {
     "es6": true,

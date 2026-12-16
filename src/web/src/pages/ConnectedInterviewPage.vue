@@ -39,10 +39,10 @@ const topic = ref(null), chapterTitle = ref(''), messages = ref([]), status = re
 const sessionLoaded = ref(false), nextNode = ref(null);
 const draft = ref(''), error = ref(''), loading = ref(true), busy = ref(false), paused = ref(true);
 const photoInput = ref(null), selectedPhoto = ref(null), photoPreview = ref('');
-const checkingPhoto = ref(false), photoError = ref('');
-const photoProgress = ref('');
-const textMessages = ref(null), followLatest = ref(true), textViewportHeight = ref(0);
-let photoPickerContext = null, photoSelection = 0, textResizeObserver;
+const photoError = ref(''), photoProgress = ref('');
+const textMessages = ref(null), followLatest = ref(true);
+const textViewportHeight = ref(0), textViewportTop = ref(0);
+let photoPickerContext = null, textResizeObserver;
 const callSummary = ref(null), endCallButton = ref(null), endingCall = ref(false), callSummaryError = ref('');
 const needsRefresh = ref(false), savePending = ref(false), authChanged = ref(false), authRequired = ref(false), pageVisible = ref(!document.hidden);
 const invalid = ref(['session_id', 'topic_id', 'chapter_id', 'story_id'].some(name => params.has(name) && !identifier(name)));
@@ -66,8 +66,7 @@ const hasWrittenNarration = computed(() => messages.value.some(message => messag
   && typeof message.content === 'string' && message.content.trim()));
 const canFinish = computed(() => sessionId.value && !busy.value && !loading.value && !pendingReply.value
   && !finished.value && !legacyReadOnly.value && !needsRefresh.value && !savePending.value && !authChanged.value && !draft.value.trim()
-  && !voiceSettling.value
-  && !checkingPhoto.value && !selectedPhoto.value && hasWrittenNarration.value);
+  && !voiceSettling.value && !selectedPhoto.value && hasWrittenNarration.value);
 let alive = true, generation = 0, owner = getAuthToken(), pendingInput = null;
 let completedStoryId = '', resumeKind = sessionId.value ? 'home_return' : null, resumeRequestId = null;
 let acceptedFinish = null;
@@ -109,7 +108,7 @@ const availableEntryModes = computed(() => {
   return entryModes.filter(entry => entry.mode === (textMode.value ? 'text' : 'voice'));
 });
 const previewingPhoto = computed(() => !finished.value && !entryChosen.value && !!selectedPhoto.value);
-const photoBusy = computed(() => loading.value || busy.value || checkingPhoto.value || voiceSettling.value);
+const photoBusy = computed(() => loading.value || busy.value || voiceSettling.value);
 const canChoosePhoto = computed(() => inputReady.value && ((showTextChat.value && !paused.value)
   || (pausedCall.value && !voiceSettling.value && !pausedPhotoId.value)));
 // 从照片入口续讲时，保留本次选的照片；普通通话暂停加图仍沿用原来的显示方式。
@@ -119,8 +118,8 @@ const callPhotoId = computed(() => {
   if (!photoCall.value && !(first?.role === 'user' && first.image_ids?.length)) return pausedPhotoId.value;
   return messages.value.findLast(message => message.image_ids?.length)?.image_ids[0];
 });
-const canSend = computed(() => !checkingPhoto.value && (showVoice.value ? canChoosePhoto.value && !!selectedPhoto.value
-  : inputReady.value && !paused.value && (draft.value.trim() || selectedPhoto.value)));
+const canSend = computed(() => showVoice.value ? canChoosePhoto.value && !!selectedPhoto.value
+  : inputReady.value && !paused.value && (draft.value.trim() || selectedPhoto.value));
 const needsCallRecovery = computed(() => pendingReply.value || savePending.value || needsRefresh.value);
 const callRetryLabel = computed(() => {
   if (needsRefresh.value) return '重新读取记录';
@@ -129,7 +128,7 @@ const callRetryLabel = computed(() => {
   return '重新读取记录';
 });
 const showCallRetry = computed(() => needsCallRecovery.value || (error.value && !pausedCall.value));
-const canEndCall = computed(() => !voiceSettling.value && !endingCall.value && !checkingPhoto.value && !selectedPhoto.value && (!busy.value || connectingCall.value));
+const canEndCall = computed(() => !voiceSettling.value && !endingCall.value && !selectedPhoto.value && (!busy.value || connectingCall.value));
 const pausedPhotoReply = computed(() => {
   const latest = messages.value.at(-1);
   return pausedCall.value && latest?.role === 'assistant' && messages.value.at(-2)?.image_ids?.length ? latest.content : '';
@@ -149,7 +148,7 @@ const callStatus = computed(() => {
 let readVersion = 0;
 
 function clearPhoto() {
-  photoSelection++; checkingPhoto.value = false; photoError.value = '';
+  photoError.value = '';
   if (photoPreview.value) URL.revokeObjectURL(photoPreview.value);
   photoPreview.value = ''; selectedPhoto.value = null;
 }
@@ -158,29 +157,22 @@ function choosePhoto() {
   photoPickerContext = { owner, sessionId: sessionId.value };
   photoInput.value?.click();
 }
-async function selectPhoto(event) {
+function selectPhoto(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
   const context = photoPickerContext;
   photoPickerContext = null;
-  if (!file || !context) return;
-  const selection = ++photoSelection;
-  const stillSelected = () => selection === photoSelection && alive && !authChanged.value
-    && context.owner === owner && owner === getAuthToken() && context.sessionId === sessionId.value
-    && (photoEntry.value || showTextChat.value || (pausedCall.value && !pausedPhotoId.value));
-  checkingPhoto.value = true; photoError.value = '';
-  try {
-    const type = await validateInterviewPhoto(file);
-    if (!stillSelected()) return;
-    const url = URL.createObjectURL(file.type === type ? file : file.slice(0, file.size, type));
-    clearPhoto();
-    selectedPhoto.value = file; photoPreview.value = url;
-    error.value = '';
-  } catch (cause) {
-    if (stillSelected()) photoError.value = cause.message || '无法读取这张照片，请重新选择。';
-  } finally {
-    if (selection === photoSelection) checkingPhoto.value = false;
-  }
+  if (!file || !context || !alive || authChanged.value || context.owner !== owner
+    || owner !== getAuthToken() || context.sessionId !== sessionId.value) return;
+  if (!photoEntry.value && !showTextChat.value && !(pausedCall.value && !pausedPhotoId.value)) return;
+  try { validateInterviewPhoto(file); }
+  catch (cause) { photoError.value = cause.message || '无法读取这张照片，请重新选择。'; return; }
+  clearPhoto();
+  selectedPhoto.value = file;
+  error.value = '';
+  // Let <img> decode the bytes without giving a local blob URL an active document type.
+  try { photoPreview.value = URL.createObjectURL(file.slice(0, file.size, 'application/octet-stream')); }
+  catch { /* The original file can still be sent without a local preview. */ }
 }
 function removePhoto() {
   if (busy.value || needsRefresh.value || savePending.value || pendingReply.value) return;
@@ -193,8 +185,10 @@ function cancelPhotoStart() {
   error.value = '';
 }
 function updateTextViewport() {
-  const viewport = window.visualViewport;
-  textViewportHeight.value = Math.round(viewport && viewport.scale === 1 ? viewport.height : window.innerHeight);
+  // iOS 弹出键盘时，可视区域会在缩短后继续平移。手动缩放时保留浏览器原生滚动。
+  const viewport = window.visualViewport?.scale === 1 ? window.visualViewport : null;
+  textViewportHeight.value = Math.round(viewport?.height ?? window.innerHeight);
+  textViewportTop.value = Math.max(0, viewport?.offsetTop ?? 0);
 }
 function trackTextScroll() {
   const area = textMessages.value;
@@ -394,7 +388,7 @@ function selectInteraction(mode) {
   history.replaceState(history.state, '', url);
 }
 function begin(mode) {
-  if (legacyReadOnly.value || entryPreview.value || voiceSettling.value || (showVoice.value && (selectedPhoto.value || checkingPhoto.value))) return;
+  if (legacyReadOnly.value || entryPreview.value || voiceSettling.value || (showVoice.value && selectedPhoto.value)) return;
   if (entryChosen.value && ['text', 'voice'].includes(mode) && mode !== (textMode.value ? 'text' : 'voice')) return;
   return exclusive(async version => {
     error.value = '';
@@ -704,6 +698,7 @@ onMounted(() => {
   updateTextViewport();
   window.addEventListener('resize', updateTextViewport);
   window.visualViewport?.addEventListener('resize', updateTextViewport);
+  window.visualViewport?.addEventListener('scroll', updateTextViewport);
   document.addEventListener('visibilitychange', visibility);
   window.addEventListener('pagehide', hide);
   window.addEventListener('pageshow', show);
@@ -717,6 +712,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', updateTextViewport);
   textResizeObserver?.disconnect();
   window.visualViewport?.removeEventListener('resize', updateTextViewport);
+  window.visualViewport?.removeEventListener('scroll', updateTextViewport);
   acceptedFinish = null;
   voice.dispose();
   document.removeEventListener('visibilitychange', visibility);
@@ -728,7 +724,8 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="prototype-interview" :class="{ 'is-call-screen': showVoice, 'is-text-screen': showTextChat, 'is-text-compact': showTextChat && textViewportHeight < 520 }"
-    :style="showTextChat && textViewportHeight ? { '--connected-text-height': `${textViewportHeight}px` } : undefined" data-testid="connected-interview-page">
+    :style="showTextChat && textViewportHeight ? { '--connected-text-height': `${textViewportHeight}px`, '--connected-text-top': `${textViewportTop}px` } : undefined"
+    data-testid="connected-interview-page">
     <header v-if="!previewingPhoto" class="prototype-interview-header">
       <PageBack class="prototype-interview-back" :href="back" :aria-label="backLabel" @click="pause({ unload: true })">{{ showTextChat ? '返回' : backLabel }}</PageBack>
       <template v-if="showTextChat">
@@ -752,7 +749,6 @@ onBeforeUnmount(() => {
         </template>
         <PhotoInterviewStart v-else v-model="draft" :preview-url="photoPreview" :progress="photoProgress" :disabled="photoBusy || needsCallRecovery"
           @choose="choosePhoto" @cancel="cancelPhotoStart" @write="error = ''" @start="begin" />
-        <PhotoProgress v-if="checkingPhoto">正在读取照片</PhotoProgress>
         <p v-if="photoError || error" class="prototype-interview-error" role="alert">{{ photoError || error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
         <button v-if="needsCallRecovery" type="button" class="prototype-interview-action" :disabled="busy"
           @click="needsRefresh ? refresh() : retry()">{{ callRetryLabel }}</button>
@@ -804,7 +800,6 @@ onBeforeUnmount(() => {
         <button v-if="!followLatest" type="button" class="connected-text-latest" @click="scrollTextToLatest(true)">回到最新对话</button>
         <footer class="connected-text-composer">
           <p v-if="photoError" class="connected-text-error" role="alert">{{ photoError }}</p>
-          <p v-if="checkingPhoto" class="connected-text-status" role="status">正在读取照片…</p>
           <p v-if="error" class="connected-text-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
           <button v-if="pendingReply || savePending" type="button" class="connected-text-retry" :disabled="busy || loading" data-testid="retry-reply" @click="retry">{{ savePending ? '重试保存' : '重试回复' }}</button>
           <button v-else-if="needsRefresh" type="button" class="connected-text-retry" :disabled="busy || loading" data-testid="refresh-interview" @click="refresh">重新读取记录</button>
@@ -876,7 +871,6 @@ onBeforeUnmount(() => {
         </div>
         <footer v-if="showVoice" class="prototype-interview-actions connected-call-actions">
           <p v-if="photoError" class="prototype-interview-error" role="alert">{{ photoError }}</p>
-          <p v-if="checkingPhoto" role="status">正在读取照片…</p>
           <p v-if="error" class="prototype-interview-error" role="alert">{{ error }} <a v-if="authRequired" :href="loginUrl()">重新登录后继续</a></p>
           <template v-if="selectedPhoto">
             <SelectedInterviewPhoto :file="selectedPhoto" :preview-url="photoPreview"
@@ -885,7 +879,7 @@ onBeforeUnmount(() => {
             <button v-show="!photoProgress" class="prototype-interview-action" type="button" :disabled="!canSend" data-testid="send-answer" @click="send">{{ busy ? '请稍候…' : '发送图片' }}</button>
           </template>
           <div class="connected-call-controls" :class="{ 'has-photo-control': pausedCall }">
-            <button class="connected-call-control is-pause" type="button" :disabled="busy || loading || voiceSettling || checkingPhoto || (!!selectedPhoto && !needsCallRecovery)"
+            <button class="connected-call-control is-pause" type="button" :disabled="busy || loading || voiceSettling || (!!selectedPhoto && !needsCallRecovery)"
               :data-testid="needsRefresh ? 'refresh-interview' : pendingReply || savePending ? 'retry-reply' : paused ? 'start-interview' : 'pause-interview'"
               @click="needsRefresh ? refresh() : pendingReply || savePending ? retry() : paused ? begin() : pause()">
               <span class="connected-call-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

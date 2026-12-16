@@ -18,59 +18,78 @@ from .repository import MediaRepository
 from .storage import LocalMediaStorage
 
 
-_FORMATS = {
-    "JPEG": ("image/jpeg", "jpg"),
-    "PNG": ("image/png", "png"),
-    "WEBP": ("image/webp", "webp"),
-}
-_MIME_TYPES = {extension: mime_type for mime_type, extension in _FORMATS.values()}
+# MPO 由 JPEG 解码器读取，HEIC 由 HEIF 解码器读取。
+_PHOTO_DECODERS = ("JPEG", "PNG", "WEBP", "HEIF", "AVIF", "GIF", "BMP", "TIFF")
+_COVER_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+_MIME_TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
 register_heif_opener(thumbnails=False)
 
 
-def _voice_frame(image: Image.Image) -> bytes:
-    """保持原图不变，按方向适配 1280×720 横屏或竖屏画幅，不放大。"""
-    frame = ImageOps.exif_transpose(image)
-    frame.thumbnail((1280, 720) if frame.width >= frame.height else (720, 1280), Image.Resampling.LANCZOS)
-    if "A" in frame.getbands() or "transparency" in frame.info:
-        rgba = frame.convert("RGBA")
-        frame = Image.new("RGB", rgba.size, "white")
-        frame.paste(rgba, mask=rgba.getchannel("A"))
+def _rgb(image: Image.Image) -> Image.Image:
+    """JPEG 不支持透明度，将透明区域合成到白底。"""
+    if "A" in image.getbands() or "transparency" in image.info:
+        rgba = image.convert("RGBA")
+        background = Image.new("RGB", rgba.size, "white")
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        return background
+    return image if image.mode == "RGB" else image.convert("RGB")
+
+
+def _jpeg(image: Image.Image, quality: int, *, icc_profile: bytes | None = None) -> bytes:
     output = BytesIO()
-    frame.convert("RGB").save(output, format="JPEG", quality=85)
+    image.save(output, format="JPEG", quality=quality, icc_profile=icc_profile)
     return output.getvalue()
 
 
-def _prepare_image(data: bytes, max_pixels: int, *, voice: bool = False) -> tuple[bytes, str, bytes | None]:
-    """校验实际图像，返回可供浏览器和访谈模型读取的文件。"""
+def _voice_frame(image: Image.Image) -> bytes:
+    """按方向适配 1280×720 横屏或竖屏画幅，不放大。"""
+    frame = image.copy()
+    frame.thumbnail((1280, 720) if frame.width >= frame.height else (720, 1280), Image.Resampling.LANCZOS)
+    return _jpeg(frame, quality=85)
+
+
+def _prepare_image(
+    data: bytes, max_pixels: int, *, voice: bool = False, cover: bool = False,
+) -> tuple[bytes, str, bytes | None]:
+    """访谈只保存可供模型直接读取的 JPEG，封面沿用原有的静态图片存储规则。"""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(BytesIO(data)) as image:
-                if image.format != "HEIF" and image.format not in _FORMATS:
-                    raise MediaUnsupportedError("只支持 JPEG、PNG、WebP 或 HEIC/HEIF 照片")
-                width, height = image.size
-                if width * height > max_pixels:
+            with Image.open(BytesIO(data), formats=_PHOTO_DECODERS) as image:
+                if image.width * image.height > max_pixels:
                     raise MediaTooLargeError("照片像素过大，请缩小后上传")
-                if getattr(image, "is_animated", False) or getattr(image, "n_frames", 1) != 1:
-                    raise MediaUnsupportedError("暂不支持动画图片，请选择静态照片")
-                if image.format == "HEIF":
-                    # libheif 在解码时应用相机方向；存为通用 JPEG 供预览、访谈与冷恢复共用。
-                    try:
-                        image.load()
-                    except RuntimeError as exc:
-                        raise MediaInvalidImageError("无法解码这张 HEIC/HEIF 照片，请重新选择或转为 JPEG") from exc
-                    if image.width * image.height > max_pixels:
-                        raise MediaTooLargeError("照片像素过大，请缩小后上传")
-                    output = BytesIO()
-                    jpeg = image if image.mode == "RGB" else image.convert("RGB")
-                    jpeg.save(output, format="JPEG", quality=90, icc_profile=image.info.get("icc_profile"))
-                    return output.getvalue(), "jpg", _voice_frame(image) if voice else None
-                _, extension = _FORMATS[image.format]
-                image.verify()
-            # verify 检查容器后重新解码，避免保存截断或损坏的图片。
-            with Image.open(BytesIO(data)) as image:
-                image.load()
-                return data, extension, _voice_frame(image) if voice else None
+                if cover:
+                    if image.format != "HEIF" and image.format not in _COVER_EXTENSIONS:
+                        raise MediaUnsupportedError("只支持 JPEG、PNG、WebP 或 HEIC/HEIF 照片")
+                    if getattr(image, "n_frames", 1) != 1:
+                        raise MediaUnsupportedError("暂不支持动画图片，请选择静态照片")
+                if image.format == "PNG":
+                    # load 只读取像素，额外验证 PNG 数据块校验和。
+                    with Image.open(BytesIO(data), formats=("PNG",)) as png:
+                        png.verify()
+
+                # HEIF 默认选中主图，其他格式取第 0 帧，包括 MPO、动图和多页扫描件。
+                if image.format != "HEIF":
+                    image.seek(0)
+                try:
+                    image.load()
+                except RuntimeError as exc:
+                    raise MediaInvalidImageError("无法解码这张照片，请重新选择或转为 JPEG") from exc
+                # libheif 解码后尺寸可能发生变化。
+                if image.width * image.height > max_pixels:
+                    raise MediaTooLargeError("照片像素过大，请缩小后上传")
+                if cover:
+                    if image.format == "HEIF":
+                        jpeg = image if image.mode == "RGB" else image.convert("RGB")
+                        return _jpeg(jpeg, quality=90, icc_profile=image.info.get("icc_profile")), "jpg", None
+                    return data, _COVER_EXTENSIONS[image.format], None
+
+                if image.format != "HEIF":  # libheif 已应用相机方向
+                    ImageOps.exif_transpose(image, in_place=True)
+                image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                rgb = _rgb(image)
+                rgb.info.clear()  # 不把原始照片的 EXIF、GPS 或注释带进访谈。
+                return _jpeg(rgb, quality=90), "jpg", _voice_frame(rgb) if voice else None
     except (Image.DecompressionBombWarning, Image.DecompressionBombError) as exc:
         raise MediaTooLargeError("照片像素过大，请缩小后上传") from exc
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError, EOFError, struct.error) as exc:
@@ -87,7 +106,9 @@ class MediaService:
         self._max_bytes = max_bytes
         self._max_pixels = max_pixels
 
-    def save_image_file(self, stream: BinaryIO, *, voice: bool = False) -> tuple[str, bytes | None]:
+    def save_image_file(
+        self, stream: BinaryIO, *, voice: bool = False, cover: bool = False,
+    ) -> tuple[str, bytes | None]:
         """校验并保存图片，业务方负责把文件标识写入对应的记录。"""
         chunks = []
         size = 0
@@ -105,7 +126,7 @@ class MediaService:
         if not size:
             raise MediaEmptyError("照片文件不能为空")
 
-        data, extension, frame = _prepare_image(b"".join(chunks), self._max_pixels, voice=voice)
+        data, extension, frame = _prepare_image(b"".join(chunks), self._max_pixels, voice=voice, cover=cover)
         file_path = f"{uuid.uuid4().hex}.{extension}"
         self._storage.save(file_path, data)
         return file_path, frame

@@ -476,6 +476,8 @@ def test_postgres_full_interview_keeps_messages_photos_and_story_after_guest_upg
         assert len(before_session["messages"]) == 5
         photo_message = next(message for message in before_session["messages"] if message["image_ids"])
         media_id = photo_message["image_ids"][0]
+        saved_photo, mime = client.app.state.media.read(user_id, session_id, media_id)
+        assert mime == "image/jpeg"
         assert "source_session_id" not in finished
         assert "photo_layout" not in finished
         story_path = f"/api/stories/{finished['story_id']}"
@@ -513,7 +515,7 @@ def test_postgres_full_interview_keeps_messages_photos_and_story_after_guest_upg
         assert client.get(story_path, headers=new_headers).json() == story
         restored_photo = client.get(path + f"/photos/{media_id}", headers=new_headers)
         assert restored_photo.status_code == 200
-        assert restored_photo.content == photo_bytes
+        assert restored_photo.content == saved_photo
         assert client.post(path + "/finish", headers=new_headers).json() == finished
         assert saved_material() == before_material
 

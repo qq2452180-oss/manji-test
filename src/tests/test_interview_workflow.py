@@ -1,5 +1,6 @@
 """四节点工作流的真实服务入口、参考记忆和冷恢复；模型及存储均离线。"""
 
+from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from io import BytesIO
@@ -1232,8 +1233,23 @@ def test_voice_photo_save_retry_only_persists_the_original_message(flow, intervi
     flow.model.assert_not_called()
 
 
+def _assert_upright_photo_jpeg(data):
+    with Image.open(BytesIO(data)) as image:
+        image.load()
+        assert image.format == "JPEG" and image.mode == "RGB"
+        assert image.size == (32, 96) and image.getexif().get(274, 1) == 1
+        # 方向 6 将原图左红右蓝旋转为上红下蓝，避免只校验宽高而漏掉反向旋转。
+        assert image.getpixel((16, 16)) == pytest.approx((255, 0, 0), abs=20)
+        assert image.getpixel((16, 80)) == pytest.approx((0, 0, 255), abs=20)
+
+
 @pytest.mark.parametrize(("image_format", "filename", "upload_type", "mode"), [
+    ("JPEG", "family.jpg", "image/jpeg", "text"),
     ("PNG", "family.png", "image/png", "photo"),
+    ("WEBP", "family.webp", "image/webp", "text"),
+    ("MPO", "IMG_1234.JPG", "image/jpeg", "text"),
+    ("AVIF", "download.bin", "application/octet-stream", "text"),
+    ("HEIF", "IMG_002.HEIC", "image/heic", "text"),
     ("HEIF", "IMG_001", "application/octet-stream", "voice"),
 ])
 def test_interview_photo_survives_writing_and_can_be_displayed(flow, tmp_path, image_format, filename, upload_type, mode):
@@ -1271,10 +1287,16 @@ def test_interview_photo_survives_writing_and_can_be_displayed(flow, tmp_path, i
     app.dependency_overrides[get_current_user_id] = lambda: 1
     photo = BytesIO()
     image = Image.new("RGB", (96, 32), "blue")
+    image.paste("red", (0, 0, 48, 32))
     orientation = Image.Exif()
     orientation[274] = 6
-    image.save(photo, format=image_format, exif=orientation.tobytes())
+    options = {}
+    if image_format == "MPO":
+        options = {"save_all": True, "append_images": [Image.new("L", (48, 16), 128)]}
+    image.save(photo, format=image_format, exif=orientation.tobytes(), **options)
     photo_bytes = photo.getvalue()
+    with Image.open(BytesIO(photo_bytes)) as source:
+        assert source.format == image_format
     original = "这是我和家人在家门前的合影。"
     flow.writer.return_value = json.dumps({"title": "家门前的合影", "body": original}, ensure_ascii=False)
 
@@ -1283,15 +1305,31 @@ def test_interview_photo_survives_writing_and_can_be_displayed(flow, tmp_path, i
         assert started.status_code == 201
         session_id = started.json()["session_id"]
         path = f"/api/interviews/{session_id}"
+        if mode == "text":
+            prior = client.post(path + "/input", json={"text": "小时候我们住在河边。"})
+            assert prior.status_code == 200
+        flow.model.reset_mock()
         uploaded = client.post(
             path + "/photos", files={"photo": (filename, photo_bytes, upload_type)},
             data={"text": original},
         )
         assert uploaded.status_code == 201
         session = client.get(path).json()
-        user = next(message for message in session["messages"] if message["role"] == "user")
+        [user] = [message for message in session["messages"] if message.get("image_ids")]
+        assert user["role"] == "user"
         assert user["content"] == original and len(user["image_ids"]) == 1
         media_id = user["image_ids"][0]
+        assert media_rows[media_id]["file_path"].endswith(".jpg")
+        if mode == "voice":
+            flow.model.assert_not_called()
+            assert uploaded.json()["status"] == "voice_photo_saved"
+            voice_photo = flow.service.seed_voice_context(1, session_id, {})["photo"]
+            flow.service.release_seed_voice(1, session_id)
+            assert voice_photo["message_id"] == user["id"]
+            _assert_upright_photo_jpeg(voice_photo["jpeg"])
+        else:
+            flow.model.assert_called_once()
+            assert uploaded.json()["status"] == "interview_replied"
 
         finished = client.post(path + "/finish")
         assert finished.status_code == 200
@@ -1313,16 +1351,15 @@ def test_interview_photo_survives_writing_and_can_be_displayed(flow, tmp_path, i
         assert all(set(message) == {"source_turn_id", "role", "text"} for message in supplied[0]["messages"])
         restored_photo = client.get(path + f"/photos/{media_id}")
         assert restored_photo.status_code == 200
-        if image_format == "HEIF":
-            assert restored_photo.headers["content-type"] == "image/jpeg"
-            with Image.open(BytesIO(restored_photo.content)) as decoded:
-                decoded.load()
-                assert decoded.format == "JPEG" and decoded.size == (32, 96)
-            with Image.open(BytesIO(media.read_voice_frame(1, session_id, media_id))) as frame:
-                assert frame.format == "JPEG" and frame.size == (32, 96)
-        else:
-            assert restored_photo.content == photo_bytes
-            assert restored_photo.headers["content-type"] == "image/png"
+        assert restored_photo.headers["content-type"] == "image/jpeg"
+        _assert_upright_photo_jpeg(restored_photo.content)
+        if mode != "voice":
+            blocks = convert_to_messages(flow.model.call_args.args[0])[-1].content
+            assert [block["type"] for block in blocks] == ["text", "image_url"]
+            assert blocks[0]["text"] == original
+            header, encoded = blocks[1]["image_url"]["url"].split(",", 1)
+            assert header == "data:image/jpeg;base64"
+            assert b64decode(encoded, validate=True) == restored_photo.content
         assert client.get(f"/api/interviews/999/photos/{media_id}").status_code == 404
 
 

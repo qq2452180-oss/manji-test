@@ -248,7 +248,7 @@ class InterviewSessionManager:
             return session["lock"]
 
     def load_photo_data_url(self, user_id: int, session_id: str, media_id: int) -> str:
-        """通过媒体服务读取原图，转换为模型使用的图片 URL。"""
+        """读取已保存的访谈照片，转换为模型使用的图片 URL。"""
         data, mime_type = self._media.read(user_id, session_id, media_id)
         encoded_image = base64.b64encode(data).decode("ascii")
         return f"data:{mime_type};base64,{encoded_image}"

@@ -9,6 +9,7 @@
     "pages/history/index",
     "pages/profile/index"
   ],
+  "lazyCodeLoading": "requiredComponents",
   "window": {
     "navigationBarTitleText": "慢记",
     "navigationBarTextStyle": "black",

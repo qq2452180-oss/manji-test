@@ -33,7 +33,7 @@ function back() {
       </button>
     </header>
     <div :class="{ 'connected-text-composer': writing && !enlarged }">
-      <p v-if="failedUrl === previewUrl" role="status">当前浏览器无法预览这张照片，仍可发送。</p>
+      <p v-if="!previewUrl || failedUrl === previewUrl" role="status">当前浏览器无法预览这张照片，仍可发送。</p>
       <button v-else type="button" class="photo-preview" :disabled="disabled" :aria-label="enlarged ? '收起照片' : '放大照片'" @click="enlarged = !enlarged">
         <img :key="previewUrl" :src="previewUrl" alt="待讲述的照片" @error="failedUrl = $event.target.getAttribute('src')">
         <svg v-if="!enlarged && !writing && !progress" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 4h5v5M20 4l-6 6M9 20H4v-5m0 5 6-6"/></svg>

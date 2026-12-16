@@ -143,6 +143,32 @@ describe('connected story supplementation', () => {
 });
 
 describe('connected text interview', () => {
+  it('follows a keyboard pan after resize and resets when the keyboard closes', async ({ onTestFinished }) => {
+    const viewport = Object.assign(new EventTarget(), { scale: 1, height: 667, offsetTop: 0 });
+    vi.stubGlobal('visualViewport', viewport);
+    onTestFinished(() => vi.unstubAllGlobals());
+    const page = open();
+    await resume(page);
+    const style = page.get('.is-text-screen').element.style;
+    const change = async (event, values) => {
+      Object.assign(viewport, values);
+      viewport.dispatchEvent(new Event(event));
+      await flushPromises();
+    };
+
+    await change('resize', { height: 320 });
+    expect(style.getPropertyValue('--connected-text-height')).toBe('320px');
+    await change('scroll', { offsetTop: 285 });
+    expect(style.getPropertyValue('--connected-text-top')).toBe('285px');
+    await change('resize', { height: 667, offsetTop: 0 });
+    expect(style.getPropertyValue('--connected-text-top')).toBe('0px');
+    expect(style.getPropertyValue('--connected-text-height')).toBe('667px');
+
+    await change('resize', { scale: 2, height: 300, offsetTop: 100 });
+    expect(style.getPropertyValue('--connected-text-top')).toBe('0px');
+    expect(style.getPropertyValue('--connected-text-height')).toBe(`${window.innerHeight}px`);
+  });
+
   it('returns a fresh topic deep link to the selection form if the account has no decade', async () => {
     api.getCatalog.mockResolvedValueOnce({ birth_decade: null, chapters: [] });
     open('?topic_id=19&chapter_id=3'); await flushPromises();
@@ -893,28 +919,74 @@ describe('connected text photo messages', () => {
     expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
   });
 
-  it.each(['unsupported', 'empty', 'oversize'])('rejects an %s image without uploading', async kind => {
+  it.each(['empty', 'oversize'])('rejects an %s image without uploading', async kind => {
     const page = open('?session_id=41'); await resume(page);
-    const image = kind === 'unsupported' ? new File(['<svg/>'], 'document.svg', { type: 'image/svg+xml' })
-      : kind === 'empty' ? new File([], 'empty.png', { type: 'image/png' }) : file();
+    const image = kind === 'empty' ? new File([], 'empty.png', { type: 'image/png' }) : file();
     if (kind === 'oversize') Object.defineProperty(image, 'size', { value: 10 * 1024 * 1024 + 1 });
     await choosePhoto(page, image);
-    expect(page.get('[role="alert"]').text()).toMatch({ unsupported: /格式|支持|JPG/, empty: /空/, oversize: /10 MB/ }[kind]);
+    expect(page.get('[role="alert"]').text()).toMatch(kind === 'empty' ? /空/ : /10 MB/);
     expect(page.find('[data-testid="selected-photo"]').exists()).toBe(false);
     expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('shows the server photo rejection and keeps the draft editable', async () => {
+    const page = open('?session_id=41'); await resume(page);
+    const image = new File(['<svg/>'], 'document.svg', { type: 'image/svg+xml' });
+    await choosePhoto(page, image);
+    expect(URL.createObjectURL.mock.calls[0][0].type).toBe('application/octet-stream');
+    expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
+    await page.get('textarea').setValue('门前的小桥');
+    api.uploadInterviewPhoto.mockRejectedValueOnce(new Error('无法识别这张照片，请重新选择。'));
+    await page.get('[data-testid="send-answer"]').trigger('click'); await flushPromises();
+    expect(api.uploadInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', image, '门前的小桥');
+    expect(page.get('[role="alert"]').text()).toContain('无法识别这张照片');
+    expect(page.get('textarea').element.value).toBe('门前的小桥');
+    expect(page.get('[data-testid="upload-photo"]').element.disabled).toBe(false);
+  });
+
+  it.each(['decode', 'object URL'])('sends the original file when local %s fails', async failure => {
+    const page = open('?session_id=41'); await resume(page);
+    const image = file('IMG_0123.bin', failure === 'decode' ? '' : 'application/octet-stream');
+    if (failure === 'object URL') URL.createObjectURL.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    await choosePhoto(page, image);
+    if (failure === 'decode') await page.get('[data-testid="selected-photo"] img').trigger('error');
+    expect(page.get('[data-testid="selected-photo"]').text()).toContain('无法预览，仍可发送');
+    expect(page.get('[data-testid="send-answer"]').element.disabled).toBe(false);
+    expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
+    api.getInterview.mockResolvedValueOnce(session([opening, photoMessage(), photoReply], { status: 'interview_replied' }));
+    await page.get('[data-testid="send-answer"]').trigger('click'); await flushPromises();
+    expect(api.uploadInterviewPhoto.mock.calls[0][1]).toBe(image);
+    expect(page.find('[data-testid="selected-photo"]').exists()).toBe(false);
+  });
+
+  it('allows a first photo and caption when a preview URL cannot be created', async () => {
+    const page = open(); await flushPromises();
+    const image = file('family.heic', '');
+    URL.createObjectURL.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    await page.get('[data-testid="start-photo-interview"]').trigger('click');
+    await returnPhoto(page.get('[data-testid="photo-input"]'), image);
+    expect(page.get('.photo-start [role="status"]').text()).toContain('仍可发送');
+    expect(page.find('.photo-preview img').exists()).toBe(false);
+    await page.get('[data-testid="photo-text"]').trigger('click');
+    await page.get('textarea').setValue('那年春节');
+    const waiting = session([], { status: 'awaiting_photo' });
+    api.startInterview.mockResolvedValueOnce(waiting);
+    api.getInterview.mockResolvedValueOnce(session([photoMessage('那年春节'), photoReply], { status: 'interview_replied' }));
+    await page.get('[data-testid="send-first-photo"]').trigger('click'); await flushPromises();
+    expect(api.uploadInterviewPhoto).toHaveBeenCalledExactlyOnceWith('41', image, '那年春节', { firstTurn: true });
   });
 
   it.each(['before', 'after'])('keeps an invalid picker result visible when change fires %s visibility is restored', async order => {
     const page = open('?session_id=41'); await resume(page);
     await page.get('[data-testid="upload-photo"]').trigger('click');
     const input = page.get('[data-testid="photo-input"]');
-    const unsupported = new File(['<svg/>'], 'holiday.svg', { type: 'image/svg+xml' });
+    const empty = new File([], 'holiday.jpg');
     hidden = true; document.dispatchEvent(new Event('visibilitychange')); await flushPromises();
-    if (order === 'before') await returnPhoto(input, unsupported);
+    if (order === 'before') await returnPhoto(input, empty);
     hidden = false; document.dispatchEvent(new Event('visibilitychange')); await flushPromises();
-    if (order === 'after') await returnPhoto(input, unsupported);
-    expect(page.get('[role="alert"]').text()).toMatch(/格式|支持|JPG/);
+    if (order === 'after') await returnPhoto(input, empty);
+    expect(page.get('[role="alert"]').text()).toContain('照片文件为空');
     expect(page.find('[data-testid="selected-photo"]').exists()).toBe(false);
     expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
     await choosePhoto(page, file());
@@ -922,25 +994,28 @@ describe('connected text photo messages', () => {
     expect(page.get('[data-testid="send-answer"]').element.disabled).toBe(false);
   });
 
-  it.each(['replacement', 'account change'])('discards a late photo validation after %s', async change => {
+  it('ignores a late preview error after replacing the photo', async () => {
     const page = open('?session_id=41'); await resume(page);
-    if (change === 'replacement') await choosePhoto(page, file('previous.png'));
-    const first = file('first.png'), reading = deferred();
-    const header = first.slice(0, 64), bytes = await header.arrayBuffer();
-    vi.spyOn(header, 'arrayBuffer').mockReturnValue(reading.promise);
-    vi.spyOn(first, 'slice').mockReturnValue(header);
-    await choosePhoto(page, first);
-    expect(header.arrayBuffer).toHaveBeenCalledOnce();
-    expect(page.get('[data-testid="send-answer"]').element.disabled).toBe(true);
-    if (change === 'replacement') await choosePhoto(page, file('second.png'));
-    else {
-      sessionStorage.setItem('manji.auth_token', 'owner-b');
-      window.dispatchEvent(new Event('manji:auth-changed')); await flushPromises();
-    }
-    reading.resolve(bytes); await flushPromises();
-    if (change === 'replacement') expect(page.get('[data-testid="selected-photo"]').text()).toContain('second.png');
-    else expect(URL.createObjectURL).not.toHaveBeenCalled();
-    expect(page.text()).not.toContain('first.png');
+    await choosePhoto(page, file('first.png'));
+    const oldPreview = page.get('[data-testid="selected-photo"] img');
+    const replacement = file('second.png');
+    await choosePhoto(page, replacement);
+    await oldPreview.trigger('error');
+    expect(page.get('[data-testid="selected-photo"] img').attributes('src')).toBe('blob:interview-photo-2');
+    expect(page.get('[data-testid="selected-photo"]').text()).toContain('second.png');
+    await page.get('[data-testid="send-answer"]').trigger('click'); await flushPromises();
+    expect(api.uploadInterviewPhoto.mock.calls[0][1]).toBe(replacement);
+  });
+
+  it('discards a late picker result after an account change', async () => {
+    const page = open('?session_id=41'); await resume(page);
+    await page.get('[data-testid="upload-photo"]').trigger('click');
+    const input = page.get('[data-testid="photo-input"]');
+    sessionStorage.setItem('manji.auth_token', 'owner-b');
+    window.dispatchEvent(new Event('manji:auth-changed')); await flushPromises();
+    await returnPhoto(input, file('first.png'));
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(page.find('[data-testid="selected-photo"]').exists()).toBe(false);
     expect(api.uploadInterviewPhoto).not.toHaveBeenCalled();
   });
 

@@ -32,6 +32,12 @@ def test_first_photo_survives_restart_without_a_second_upload(guest_database, mo
         result = client.post(path + "/photos", headers=headers, files=files, data=form)
         expected = "voice_photo_saved" if mode == "voice" else "interview_replied"
         assert result.status_code == 201 and result.json()["status"] == expected
+        session = client.get(path, headers=headers).json()
+        [media_id] = next(m["image_ids"] for m in session["messages"] if m["image_ids"])
+        saved = client.get(f"{path}/photos/{media_id}", headers=headers)
+        assert saved.status_code == 200 and saved.headers["content-type"] == "image/jpeg"
+        with Image.open(BytesIO(saved.content)) as jpeg:
+            assert jpeg.format == "JPEG" and jpeg.size == (32, 32)
 
     # 模拟上传成功但客户端没收到回执。服务重启后，旧请求不能变成第二次上传。
     with TestClient(app(guest_database, tmp_path)) as client:
@@ -39,8 +45,8 @@ def test_first_photo_survives_restart_without_a_second_upload(guest_database, mo
         session = client.get(path, headers=headers).json()
         assert session["status"] == expected
         [photo] = [m for m in session["messages"] if m["role"] == "user"]
-        [media_id] = photo["image_ids"]
-        assert client.get(f"{path}/photos/{media_id}", headers=headers).content == image.getvalue()
+        assert photo["image_ids"] == [media_id]
+        assert client.get(f"{path}/photos/{media_id}", headers=headers).content == saved.content
     with psycopg.connect(guest_database) as connection:
         count = connection.execute(
             "SELECT count(*) FROM media WHERE user_id = %s AND session_id = %s", (owner, sid),
