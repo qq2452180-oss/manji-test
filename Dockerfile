@@ -31,7 +31,8 @@ COPY src/common/ ./src/common/
 COPY src/data/*.md ./src/data/
 COPY src/langgraph/ ./src/langgraph/
 COPY src/service/ ./src/service/
-COPY src/tools/sync_topics.py ./src/tools/
+COPY src/tools/sync_topics.py src/tools/backfill_story_memory.py ./src/tools/
+LABEL cn.manjilu.story-memory-backfill="1"
 COPY --from=web /build/src/web/dist/ ./src/web/dist/
 
 USER 10001:10001

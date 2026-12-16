@@ -1,5 +1,7 @@
-.connected-interview-entry-actions {
-  width:min(100%,420px); margin-inline:auto; overflow:hidden; border-radius:21px;
+.connected-interview-entry-actions { width:min(100%,420px); margin-inline:auto; }
+.connected-interview-entry-actions.is-button-stack { display:grid; gap:16px; }
+.connected-interview-entry-actions:not(.is-button-stack) {
+  overflow:hidden; border-radius:21px;
   background:#fffdf8; box-shadow:0 3px 18px #583f1f08,0 0 0 1px #4a331a14;
 }
 .prototype-interview-topic .connected-interview-entry-actions { margin-top:clamp(36px,12vw,56px); }
@@ -45,7 +47,6 @@
 .connected-call-summary { box-sizing:border-box; width:min(440px,calc(100% - 40px)); max-height:calc(100dvh - 40px); margin:auto; padding:36px 28px 24px; overflow:auto; border:1px solid var(--prototype-rule); border-radius:20px; background:var(--prototype-paper); color:var(--prototype-ink); font:inherit; text-align:center; box-shadow:0 20px 70px rgba(62,46,32,.18); }
 .connected-call-summary::backdrop { background:rgba(47,39,31,.32); }
 .connected-call-summary-close { position:absolute; top:8px; right:8px; display:grid; place-items:center; width:44px; height:44px; padding:0; border:0; background:transparent; color:var(--prototype-muted); font:inherit; font-size:calc(26px * var(--manji-text-scale,1)); cursor:pointer; }
-.connected-call-summary-status { margin:0 0 14px; color:var(--prototype-muted); font-size:calc(14px * var(--manji-text-scale,1)); line-height:1.6; }
 .connected-call-summary h2 { margin:0; font-size:calc(24px * var(--manji-text-scale,1)); font-weight:600; line-height:1.55; text-wrap:balance; }
 .connected-call-summary #call-summary-description { margin:18px 0 26px; color:var(--prototype-muted); font-size:calc(16px * var(--manji-text-scale,1)); line-height:1.9; overflow-wrap:anywhere; }
 .connected-call-summary-actions { display:grid; gap:8px; }

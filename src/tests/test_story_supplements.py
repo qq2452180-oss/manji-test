@@ -258,9 +258,9 @@ def test_failed_supplement_opening_can_be_retried_after_restart(
         session_id = failed.json()["session_id"]
         expected = supplied_context()
         assert expected['selected_topic']['chapter_title']
-        assert 'previous_story_id' not in expected and 'previous_story' not in expected
+        assert set(expected) == {'selected_topic', 'user_profile', 'supplement_story'}
         assert expected['supplement_story']['body'] == ORIGINAL
-        assert [story['story_id'] for story in expected['life_event_context']['stories']] == [story_id]
+        assert expected['supplement_story']['story_id'] == story_id
 
     models.interview.side_effect = None
     with TestClient(app(guest_database, tmp_path)) as restarted:

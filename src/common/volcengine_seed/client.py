@@ -80,7 +80,7 @@ class SeedSession:
         return event
 
     async def _start(self, instructions: str, history: Sequence[dict], model: str, voice: str,
-                     *, with_image: bool = False) -> None:
+                     *, with_image: bool = False, tools: Sequence[dict] = ()) -> None:
         session = {
             "model": model,
             "instructions": instructions,
@@ -89,6 +89,8 @@ class SeedSession:
                 "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": voice},
             },
         }
+        if tools:
+            session["tools"] = list(tools)
         fields = {"session": session}
         if history:
             turns = [{"role": turn["role"], "text": turn["text"]} for turn in history]
@@ -120,6 +122,13 @@ class SeedSession:
                     raise SeedError("语音服务未返回会话编号。")
                 self.dialog_id = dialog_id
                 return
+
+    async def send_tool_results(self, results: dict) -> None:
+        items = [{
+            "type": "message", "role": "tool", "call_id": call_id,
+            "content": [{"type": "input_text", "text": json.dumps(result, ensure_ascii=False)}],
+        } for call_id, result in results.items()]
+        await self._send("conversation.item.create", items=items)
 
     async def send_audio(self, pcm: bytes) -> None:
         await self._send("input_audio_buffer.append", audio=base64.b64encode(pcm).decode("ascii"))
@@ -175,7 +184,7 @@ class SeedRealtimeProvider:
     @asynccontextmanager
     async def session(self, instructions: str, history: Sequence[dict],
                       *, voice: str | None = None,
-                      with_image: bool = False) -> AsyncIterator[SeedSession]:
+                      with_image: bool = False, tools: Sequence[dict] = ()) -> AsyncIterator[SeedSession]:
         try:
             socket = await connect(
                 self.endpoint,
@@ -191,7 +200,7 @@ class SeedRealtimeProvider:
         try:
             try:
                 await asyncio.wait_for(
-                    seed._start(instructions, history, self.model, voice or self.voice, with_image=with_image),
+                    seed._start(instructions, history, self.model, voice or self.voice, with_image=with_image, tools=tools),
                     timeout=10,
                 )
             except TimeoutError:

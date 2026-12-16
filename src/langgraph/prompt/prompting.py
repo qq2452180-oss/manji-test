@@ -15,9 +15,18 @@ def _read_prompt(relative_path: str) -> str:
     return prompt
 
 
-def load_interview_system_prompt() -> str:
-    """加载文字、语音与图片访谈共用的传记专家提示词。"""
+def load_interview_system_prompt(context: dict | None = None) -> str:
+    """根据访谈类型加载对应的系统提示词。"""
 
+    context = context or {}
+
+    if context.get("selected_topic") or context.get("supplement_story"):
+        return _read_prompt("interview/interview_chapter_system.md")
+
+    if context.get("interview_scope") == "global":
+        return _read_prompt("interview/interview_global_system.md")
+
+    # 兼容未保存访谈类型的历史会话
     return _read_prompt("interview/interview_biographer_system.md")
 
 

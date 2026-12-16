@@ -39,6 +39,10 @@ REQUIRED_COLUMNS = {
         "source_session_id", "photo_layout", "profile_processed", "life_event_processed", "life_event_id",
         "version", "updated_time",
     },
+    "story_memory_chunk": {
+        "id", "user_id", "story_id", "story_version", "chunk_index", "chunk_text",
+        "embedding_model", "embedding", "create_time",
+    },
     "story_revisions": {
         "id", "user_id", "story_id", "source_session_id", "base_version", "applied_version",
         "attempt", "base_story", "original_story", "title", "body", "photo_layout", "summary",

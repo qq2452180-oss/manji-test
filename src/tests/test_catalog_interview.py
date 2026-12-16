@@ -15,7 +15,7 @@ from src.tests.test_home import new_user
 
 
 @pytest.mark.parametrize("next_scope", ["chapter", "global"])
-def test_database_catalog_interview_persists_and_next_visit_reads_all_saved_memory(
+def test_database_catalog_interview_persists_and_next_visit_reads_memory_by_scope(
     guest_database, monkeypatch, tmp_path, next_scope,
 ):
     original = "我小时候住在乡下，家门前有一棵老树。"
@@ -94,9 +94,7 @@ def test_database_catalog_interview_persists_and_next_visit_reads_all_saved_memo
         started = client.post("/api/interviews", headers=headers, json={"topic_id": topic_id, "resume_mode": "text"})
         assert started.status_code == 201
         assert started.json()["selected_topic"] == selected_topic
-        assert supplied_contexts[0]["selected_topic"] == selected_topic
-        assert supplied_contexts[0]["user_profile"] == {}
-        assert supplied_contexts[0]["life_event_context"]["events"] == []
+        assert supplied_contexts[0] == {"selected_topic": selected_topic, "user_profile": {}}
         assert set(supplied_contexts[0]["selected_topic"]) == {"id", "chapter_id", "chapter_title", "title", "description"}
         assert "prompt" not in supplied_contexts[0]["selected_topic"]
         assert "followups" not in supplied_contexts[0]["selected_topic"]
@@ -160,23 +158,20 @@ def test_database_catalog_interview_persists_and_next_visit_reads_all_saved_memo
             assert memory["selected_topic"]["id"] == next_topic_id
             assert memory["selected_topic"]["chapter_title"] == chapter_title
             assert memory["selected_topic"]["description"] == "数据库目录说明：早年路途上的生活片段。"
-            assert "previous_story_id" not in memory
+            assert set(memory) == {"selected_topic", "user_profile"}
         else:
             assert memory["selected_topic"] is None
             assert memory["interview_scope"] == "global"
             assert memory["previous_story_id"] == story_id
+            assert memory["life_event_context"]["events"][0]["id"] == event["id"]
+            assert memory["life_event_context"]["stories"] == [{
+                "story_id": story_id, "title": "家门前的老树", "summary": summary_text, "life_event_id": event["id"],
+            }]
         assert memory["user_profile"]["basic_background"]["growth_location"] == "乡下"
         assert "previous_story" not in memory
-        assert memory["life_event_context"]["events"][0]["id"] == event["id"]
-        stories = memory["life_event_context"]["stories"]
-        assert [story["story_id"] for story in stories] == [story_id, *reversed([story["id"] for story in older_stories])]
-        assert {story["story_id"]: (story["title"], story["summary"]) for story in stories} == {
-            story_id: ("家门前的老树", summary_text),
-            **{story["id"]: (story["title"], story["summary"]) for story in older_stories},
-        }
-        assert all(story["chapter_title"] == chapter_title for story in stories)
         model_text = "\n".join(message.content for message in convert_to_messages(interview_model.call_args.args[0]))
-        assert model_text.count(summary_text) == 1
+        assert model_text.count(summary_text) == (1 if next_scope == "global" else 0)
+        assert all(story["title"] not in model_text and story["summary"] not in model_text for story in older_stories)
         assert "较早故事正文" not in model_text
         opening = next(json.loads(line)["opening_context"] for line in model_text.splitlines()
                        if line.startswith('{"opening_context":'))

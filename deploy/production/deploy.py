@@ -37,6 +37,7 @@ HEALTH_TIMEOUT = 120
 HTTP_TIMEOUT = 120
 COMMAND_TIMEOUT = 180
 MIGRATION_TIMEOUT = 900
+BACKFILL_TIMEOUT = 840
 IMAGE_PATTERN = re.compile(re.escape(REPOSITORY) + r'@sha256:[0-9a-f]{64}\Z')
 REVISION_PATTERN = re.compile(r'[0-9a-f]{40}\Z')
 HASH_PATTERN = re.compile(r'[0-9a-f]{64}\Z')
@@ -592,6 +593,26 @@ def recover_upgrade_application(upgrade):
     compose('up', '-d', '--no-deps', '--no-build', '--pull', 'never', 'app')
 
 
+def backfill_story_memory(info):
+    # Older images do not include the script. Keep this outside switch() so
+    # indexing can neither trigger a rollback nor run during one.
+    if (info['Config'].get('Labels') or {}).get('cn.manjilu.story-memory-backfill') != '1':
+        return
+    emit('story_memory_backfill_started')
+    try:
+        output = docker('exec', APP, 'timeout', '-k', '10s', str(BACKFILL_TIMEOUT),
+                        'python', '-m', 'src.tools.backfill_story_memory', timeout=BACKFILL_TIMEOUT + 30)
+    except DeploymentError:
+        emit('story_memory_backfill_warning', message='故事向量补建未全部完成，应用已上线。可重部署同一包重试。')
+        return
+    # Only forward the script's numeric summary over SSH.
+    summary = output.strip()
+    if re.fullmatch(r'共 [0-9]+ 篇，已写入 [0-9]+ 篇，跳过 [0-9]+ 篇，失败 [0-9]+ 篇。', summary):
+        emit('story_memory_backfill_completed', message=summary)
+    else:
+        emit('story_memory_backfill_completed')
+
+
 def deploy(reference, revision, *, package=None, expected_id=None):
     upgrade = load_database_upgrade()
     if upgrade is not None:
@@ -605,6 +626,7 @@ def deploy(reference, revision, *, package=None, expected_id=None):
     target = record(reference, info)
     if target == before['record'] and upgrade is None:
         emit('unchanged', image=reference, revision=revision)
+        backfill_story_memory(info)
         return
     try:
         database_changed = preflight(target, before, migrate=True)
@@ -615,6 +637,7 @@ def deploy(reference, revision, *, package=None, expected_id=None):
                                   'Re-run ./deploy.sh deploy with the same package or publish a corrected release. '
                                   'Do not restore the database automatically') from None
         raise
+    backfill_story_memory(info)
 
 
 def rollback():

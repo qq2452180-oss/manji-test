@@ -153,8 +153,9 @@ class InterviewService:
     def _load_start_context(self, user_id: int, *, global_interview: bool = False) -> WorkflowState:
         """读取本场访谈记忆；恢复已有会话使用保存的记忆快照。"""
         try:
-            history = self._stories.get_opening_history(user_id)
-            if (history["has_story"] or self._repository.has_opening(user_id)
+            history = self._stories.get_opening_history(user_id) if global_interview else None
+            has_story = history["has_story"] if history is not None else self._stories.has_story(user_id)
+            if (has_story or self._repository.has_opening(user_id)
                     or self._repository.has_user_input(user_id)):
                 mode = "returning_without_summary"
             else:
@@ -165,9 +166,9 @@ class InterviewService:
                 "previous_story_id": None,
                 "previous_story_summary": "",
             }
-            memory = dict(self._memory_inputs.build(user_id, history=history)) if self._memory_inputs else {}
-            if not global_interview:
-                memory.pop("previous_story_id", None)
+            memory = self._memory_inputs.build(
+                user_id, global_interview=global_interview, history=history,
+            ) if self._memory_inputs else {}
             state: WorkflowState = {"opening_context": opening_context, "interview_context": memory}
         except psycopg.Error as exc:
             raise InterviewError("访谈历史读取失败，请重试", 503) from exc
@@ -195,20 +196,25 @@ class InterviewService:
             }
 
     def resume(self, user_id: int, session_id: str) -> dict:
-        """保留原问答，重新读取并替换画像、事件索引和故事资料。"""
+        """保留原问答和选题，按本场入口刷新记忆。"""
         with self._session_manager.available_for_input(session_id, user_id):
             # 刷新背景不会接通语音，选图期间仍可使用。
             state = self._require_input_ready(session_id)
+            global_interview = is_global_interview(state)
             try:
-                latest = deepcopy(self._memory_inputs.build(user_id))
+                latest = self._memory_inputs.build(
+                    user_id, global_interview=global_interview,
+                ) if self._memory_inputs else {}
             except psycopg.Error as exc:
                 raise InterviewError("访谈记忆读取失败，请重试", 503, session_id) from exc
 
             config = graph_config(session_id)
             opening = deepcopy(next(message for message in state["messages"] if isinstance(message, AIMessage)))
             context = opening.additional_kwargs.get("interview_context") or {}
-            context["user_profile"] = latest["user_profile"]
-            context["life_event_context"] = latest["life_event_context"]
+            context.update(latest)
+            if not global_interview:
+                context.pop("life_event_context", None)
+                context.pop("previous_story_id", None)
             opening.additional_kwargs["interview_context"] = context
             self.graph.update_state(config, {
                 "messages": [opening], "interview_context": deepcopy(context),

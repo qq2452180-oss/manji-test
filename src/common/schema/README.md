@@ -31,6 +31,8 @@
 | 内容 | `content/0025_chapter_decade_title.sql` | 保存访谈卡片展示的年代副标题 |
 | 内容 | `content/0026_biography_cover.sql` | 每本传记的书名、副标题、作者署名、颜色和封面照片标识 |
 | 访谈 | `interview/0027_archive_without_story.sql` | 无生活素材的访谈只归档，保留问答并释放补充入口 |
+| 记忆 | `memory/0028_story_memory.sql` | 本人故事的正文片段、向量与来源版本 |
+| 记忆 | `memory/0029_remove_chunking_version.sql` | 移除切片规则版本，保留故事版本 |
 
 按全局文件编号执行，不能按模块名称排序。会话建表文件同时创建消息编号校验函数；故事依赖用户、章节和经历表，话题依赖章节表。业务关联使用章节和话题的自增整数 `id`。年代模板通过 `template_key` 与数据库记录对应。话题不保存固定开场问题或参考追问。
 
@@ -117,6 +119,10 @@ python -m src.tools.sync_topics
 0026 新增 `biography_cover`。用户首次保存封面时创建记录，原有传记查询返回 `cover: null`。编辑封面仅更新封面表的时间戳，正文继续使用 `biography.updated_time` 做版本校验。
 
 0027 新增 `interview_sessions.archived_without_story`，已有访谈默认为 `false`。无可成文内容的访谈结束后仍可在历史记录回看，首页不再提示继续整理。补充访谈归档时，对应 `story_revisions.status` 同步改为 `archived_without_story`，保留原故事和版本，允许发起新的补充。
+
+0028 新增 `story_memory_chunk` 空表。组合外键 `(user_id, story_id)` 引用 `story(user_id, id)`，防止把片段写到其他用户的故事下。每个故事的 `chunk_index` 从 0 开始，同一段号只保留一行。删除故事时级联清理片段。固定 512 维的 `embedding` 使用 PostgreSQL 原生 `REAL[]`。本迁移不调用模型或回填数据。
+
+0029 删除 `chunking_version`，保留已有片段、向量和 `story_version`。检索时核对登录用户、故事可读性、来源故事版本和 `embedding_model`。调整切片规则时，需显式重建受影响的故事索引。
 
 已安装的 SQL 不再修改；新增结构放入连续编号文件。`migrate` 校验历史并仅执行新增文件，整个升级失败会回滚。已有库升级前备份，在隔离测试库验证旧数据和重复执行；`check` 要求结构与完整迁移记录一致。工具不接管未登记的非空数据库。
 

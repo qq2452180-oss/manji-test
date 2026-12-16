@@ -1,7 +1,6 @@
 """访谈记忆与数据库话题读取，以及故事索引查询的用户隔离。"""
 
 from copy import deepcopy
-from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -44,38 +43,39 @@ def materials():
             "story_id": 7, "title": "初到车间", "summary": "师傅让我先在旁边看。", "life_event_id": 8,
         },
     }
-    stories.list_for_interview.return_value = [{
-        "story_id": 7, "title": "初到车间", "summary": None,
-        "chapter_id": 1, "chapter_title": "青年",
-        "life_event_id": None, "life_stage": None,
-        "created_at": datetime(2026, 11, 1, 10, tzinfo=timezone.utc),
-    }]
     return SimpleNamespace(
         service=InterviewMemoryService(profiles, events, stories),
         profiles=profiles, events=events, stories=stories,
     )
 
 
+def test_chapter_memory_reads_only_profile(materials):
+    result = materials.service.build(11, global_interview=False)
+
+    assert result == {"user_profile": materials.profiles.get_profile.return_value}
+    materials.profiles.get_profile.assert_called_once_with(11)
+    assert not materials.events.method_calls
+    assert not materials.stories.method_calls
+
+
 def test_memory_reads_same_user_without_modifying_saved_materials(materials):
-    original_stories = deepcopy(materials.stories.list_for_interview.return_value)
+    original_history = deepcopy(materials.stories.get_opening_history.return_value)
     original_events = deepcopy(materials.events.get_life_events.return_value)
 
-    result = materials.service.build(11)
+    result = materials.service.build(11, global_interview=True)
 
     assert result["user_profile"] == materials.profiles.get_profile.return_value
     assert result["previous_story_id"] == 7
     assert result["life_event_context"]["events"] == original_events
-    assert result["life_event_context"]["stories"] == [{
-        **original_stories[0], "created_at": "2026-11-01T10:00:00+00:00",
-    }]
-    assert materials.stories.list_for_interview.return_value == original_stories
+    assert result["life_event_context"]["stories"] == [original_history["previous_story"]]
+    assert materials.stories.get_opening_history.return_value == original_history
     assert materials.events.get_life_events.return_value == original_events
     assert set(result) == {"user_profile", "previous_story_id", "life_event_context"}
     assert json.loads(json.dumps(result, ensure_ascii=False)) == result
     materials.profiles.get_profile.assert_called_once_with(11)
     materials.events.get_life_events.assert_called_once_with(11)
     materials.stories.get_opening_history.assert_called_once_with(11)
-    materials.stories.list_for_interview.assert_called_once_with(11)
+    materials.stories.list_for_interview.assert_not_called()
     materials.stories.list_recent_for_planning.assert_not_called()
     materials.stories.count_by_life_event.assert_not_called()
 
@@ -84,22 +84,36 @@ def test_first_visit_keeps_empty_memories(materials):
     materials.profiles.get_profile.return_value = None
     materials.events.get_life_events.return_value = []
     materials.stories.get_opening_history.return_value = {"has_story": False, "previous_story": None}
-    materials.stories.list_for_interview.return_value = []
 
-    assert materials.service.build(11) == {
+    assert materials.service.build(11, global_interview=True) == {
         "user_profile": {}, "previous_story_id": None,
         "life_event_context": {"events": [], "stories": []},
     }
+    materials.stories.list_for_interview.assert_not_called()
+
+
+@pytest.mark.parametrize("summary", [None, "", "   "])
+def test_latest_story_without_summary_does_not_fall_back_to_older_stories(materials, summary):
+    materials.stories.get_opening_history.return_value["previous_story"]["summary"] = summary
+
+    result = materials.service.build(11, global_interview=True)
+
+    assert result["previous_story_id"] is None
+    assert result["life_event_context"]["stories"] == []
+    materials.stories.list_for_interview.assert_not_called()
+    materials.stories.list_recent_for_planning.assert_not_called()
 
 
 def test_supplied_opening_history_is_reused_without_a_second_query(materials):
     history = materials.stories.get_opening_history.return_value
     materials.stories.get_opening_history.side_effect = AssertionError("不得再次选择上一故事")
 
-    result = materials.service.build(11, history=history)
+    result = materials.service.build(11, global_interview=True, history=history)
 
     assert result["previous_story_id"] == history["previous_story"]["story_id"]
+    assert result["life_event_context"]["stories"] == [history["previous_story"]]
     materials.stories.get_opening_history.assert_not_called()
+    materials.stories.list_for_interview.assert_not_called()
 
 
 def test_selected_topic_keeps_only_catalog_fields_without_questions_or_rules():

@@ -89,6 +89,7 @@ class FakeStoryRepository:
     def __init__(self):
         self.histories = {}
         self.stories = {}
+        self.has_story = Mock(side_effect=lambda user_id: self._get_opening_history(user_id)["has_story"])
         self.get_opening_history = Mock(side_effect=self._get_opening_history)
         self.create = Mock(side_effect=self._create)
         self.get_by_session = Mock(side_effect=self._get_by_session)

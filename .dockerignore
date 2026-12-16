@@ -18,6 +18,7 @@
 !src/service/**
 !src/tools/
 !src/tools/sync_topics.py
+!src/tools/backfill_story_memory.py
 !src/web/
 !src/web/package.json
 !src/web/package-lock.json

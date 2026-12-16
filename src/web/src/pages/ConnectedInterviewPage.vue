@@ -44,7 +44,6 @@ const photoProgress = ref('');
 const textMessages = ref(null), followLatest = ref(true), textViewportHeight = ref(0);
 let photoPickerContext = null, photoSelection = 0, textResizeObserver;
 const callSummary = ref(null), endCallButton = ref(null), endingCall = ref(false), callSummaryError = ref('');
-const generatingBiography = ref(false);
 const needsRefresh = ref(false), savePending = ref(false), authChanged = ref(false), authRequired = ref(false), pageVisible = ref(!document.hidden);
 const invalid = ref(['session_id', 'topic_id', 'chapter_id', 'story_id'].some(name => params.has(name) && !identifier(name)));
 const interviewScope = ref(!sessionId.value && !topicId.value && !chapterId && !targetStoryId.value ? 'global' : null);
@@ -70,7 +69,6 @@ const canFinish = computed(() => sessionId.value && !busy.value && !loading.valu
   && !voiceSettling.value
   && !checkingPhoto.value && !selectedPhoto.value && hasWrittenNarration.value);
 let alive = true, generation = 0, owner = getAuthToken(), pendingInput = null;
-let callSave = Promise.resolve(true);
 let completedStoryId = '', resumeKind = sessionId.value ? 'home_return' : null, resumeRequestId = null;
 let acceptedFinish = null;
 const current = version => alive && pageVisible.value && generation === version && !authChanged.value && (!owner || owner === getAuthToken());
@@ -132,9 +130,6 @@ const callRetryLabel = computed(() => {
 });
 const showCallRetry = computed(() => needsCallRecovery.value || (error.value && !pausedCall.value));
 const canEndCall = computed(() => !voiceSettling.value && !endingCall.value && !checkingPhoto.value && !selectedPhoto.value && (!busy.value || connectingCall.value));
-const canGenerateSummary = computed(() => Boolean(sessionId.value) && !finished.value && !legacyReadOnly.value
-  && !authChanged.value && !draft.value.trim() && !checkingPhoto.value && !selectedPhoto.value
-  && (hasWrittenNarration.value || endingCall.value) && !generatingBiography.value && !callSummaryError.value);
 const pausedPhotoReply = computed(() => {
   const latest = messages.value.at(-1);
   return pausedCall.value && latest?.role === 'assistant' && messages.value.at(-2)?.image_ids?.length ? latest.content : '';
@@ -609,7 +604,7 @@ async function finish({ callSaved = false } = {}) {
     if (showTextChat.value && !acceptedFinish && !needsRefresh.value && !savePending.value && !pendingReply.value) paused.value = false;
   });
 }
-function endCall(retrying = false) {
+async function endCall(retrying = false) {
   if (!canEndCall.value || callSummary.value?.open) return;
   if (connectingCall.value) {
     // Cancelling connection also invalidates late permission/session responses.
@@ -620,8 +615,8 @@ function endCall(retrying = false) {
   }
   endingCall.value = true;
   callSummaryError.value = '';
-  callSummary.value?.showModal();
-  callSave = exclusive(async version => {
+  const version = generation;
+  const saved = await exclusive(async () => {
     error.value = '';
     try {
       const stopped = await pause({ refreshSession: false });
@@ -650,7 +645,10 @@ function endCall(retrying = false) {
       return false;
     }
   }).finally(() => { endingCall.value = false; });
-  return callSave;
+  if (!current(version)) return;
+  if (saved && canFinish.value) return finish({ callSaved: true });
+  // 仅在需要重试、补充讲述或处理未发送草稿时提示。
+  callSummary.value?.showModal();
 }
 function retryEndCall() {
   callSummaryError.value = '';
@@ -660,16 +658,6 @@ function retryEndCall() {
 function closeCallSummary() {
   callSummary.value?.close();
   if (alive && pageVisible.value && !authChanged.value) endCallButton.value?.focus();
-}
-async function generateBiography() {
-  if (!canGenerateSummary.value || !callSummary.value?.open) return;
-  const version = generation;
-  generatingBiography.value = true;
-  try {
-    if (!(await callSave) || !current(version) || !callSummary.value?.open || !canFinish.value) return;
-    closeCallSummary();
-    await finish({ callSaved: true });
-  } finally { generatingBiography.value = false; }
 }
 function addNarration() {
   closeCallSummary();
@@ -782,7 +770,7 @@ onBeforeUnmount(() => {
             <p v-if="!entryPreview">{{ entryDescription }}</p>
           </template>
         </div>
-        <div class="connected-interview-entry-actions">
+        <div class="connected-interview-entry-actions" :class="{ 'is-button-stack': photoEntry }">
           <InterviewChoice v-for="entry in availableEntryModes" :key="entry.mode" :mode="entry.mode"
             :disabled="entryPreview || photoBusy || ((openedFromStory || entry.mode === 'photo') && !topic)"
             :data-testid="`start-${entry.mode}-interview`" @click="entry.mode === 'photo' ? choosePhoto() : begin(entry.mode)">
@@ -937,7 +925,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <button v-if="pendingReply || savePending" class="prototype-interview-action" type="button" :disabled="busy || loading" data-testid="retry-reply" @click="retry">{{ savePending ? '重试保存' : '重试回复' }}</button>
             <button v-else-if="needsRefresh" class="prototype-interview-action" type="button" :disabled="busy || loading" data-testid="refresh-interview" @click="refresh">重新读取记录</button>
-            <div v-else-if="paused" class="connected-interview-entry-actions">
+            <div v-else-if="paused" class="connected-interview-entry-actions" :class="{ 'is-button-stack': photoEntry }">
               <InterviewChoice v-for="entry in availableEntryModes" :key="entry.mode" :mode="entry.mode" :disabled="photoBusy"
                 :data-testid="`start-${entry.mode}-interview`" @click="entry.mode === 'photo' ? choosePhoto() : begin(entry.mode)">{{ entry.label }}</InterviewChoice>
             </div>
@@ -953,21 +941,17 @@ onBeforeUnmount(() => {
     <input v-if="!archived" ref="photoInput" type="file" accept="image/*,.heic,.heif" hidden
       aria-label="选择讲述图片" data-testid="photo-input" @change="selectPhoto">
   </main>
-  <dialog v-if="showVoice" ref="callSummary" class="connected-call-summary" aria-labelledby="call-summary-title" aria-describedby="call-summary-description"
+  <dialog v-if="showVoice && (callSummaryError || draft.trim() || !hasWrittenNarration)" ref="callSummary" class="connected-call-summary" aria-labelledby="call-summary-title" aria-describedby="call-summary-description"
     data-testid="call-summary" @cancel.prevent="closeCallSummary" @click.self="closeCallSummary">
     <button class="connected-call-summary-close" type="button" aria-label="关闭，留在讲述页" data-testid="close-call-summary" @click="closeCallSummary">×</button>
-    <p class="connected-call-summary-status">通话已结束</p>
-    <h2 id="call-summary-title">要把这次讲述整理成传记吗？</h2>
+    <h2 id="call-summary-title">通话已结束</h2>
     <div id="call-summary-description" :role="callSummaryError ? 'alert' : 'status'">
       <template v-if="callSummaryError">{{ callSummaryError }}</template>
-      <template v-else-if="endingCall">正在核对本次讲述…</template>
       <template v-else-if="draft.trim()">还有一段文字草稿未发送，发送后就能生成传记。也可以先保留，下次继续。</template>
       <template v-else-if="!hasNarration">这次还没有保存的讲述。您可以补充一句，再生成传记。</template>
-      <template v-else-if="!hasWrittenNarration">图片已保存。再讲几句照片里的回忆，就可以整理成传记。</template>
-      <template v-else>讲述已保存，小暖可以帮您整理成故事，写进传记里。也可以先放一放，下次继续聊。</template>
+      <template v-else>图片已保存。再讲几句照片里的回忆，就可以整理成传记。</template>
     </div>
     <div class="connected-call-summary-actions">
-      <button class="prototype-interview-action" type="button" :disabled="!canGenerateSummary" data-testid="generate-biography" @click="generateBiography">{{ generatingBiography ? '正在准备生成…' : '生成传记' }}</button>
       <button v-if="callSummaryError" class="prototype-interview-secondary" type="button" data-testid="retry-end-call" @click="retryEndCall">{{ callRetryLabel }}</button>
       <button v-else-if="!endingCall && !draft.trim() && !hasWrittenNarration" class="prototype-interview-secondary" type="button" data-testid="add-narration" @click="addNarration">补充一句</button>
       <button class="prototype-interview-secondary" type="button" :disabled="busy" data-testid="chat-later" autofocus @click="chatLater">下次再说</button>

@@ -11,14 +11,17 @@ from starlette.websockets import WebSocketDisconnect
 
 from ...common.volcengine_seed import SeedDisconnected, SeedError
 from ..interview import InterviewError
+from ..memory.tool import MEMORY_TOOL, MemoryTool
 from .turns import Turns
 
 ASR = "conversation.item.input_audio_transcription."
 STOP_TIMEOUT = 3.0  # 页面已先弹确认页；最多等 3 秒 final，超时用 ASR 草稿保存。
+MEMORY_TIMEOUT = 0.8
 
 
 class SeedVoiceService:
-    def __init__(self, provider, interview):
+    def __init__(self, provider, interview, *, memory_service=None):
+        self.memory_service = memory_service
         self.provider = provider
         self.interview = interview
 
@@ -45,9 +48,10 @@ class SeedVoiceService:
             voice = os.environ[voice_key].strip()
 
             photo = context.get("photo")
+            tool = MemoryTool(self.memory_service, user_id) if self.memory_service else None
             async with self.provider.session(
-                context["instructions"], context["history"],
-                voice=voice, with_image=photo is not None,
+                context["instructions"], context["history"], voice=voice, with_image=photo is not None,
+                tools=[{"type": "function", **MEMORY_TOOL}] if tool else [],
             ) as seed:
                 async def save(turn, *, reply=None, interrupted=False):
                     if turn.photo_message_id:
@@ -60,7 +64,8 @@ class SeedVoiceService:
                         turn.key, turn.transcript, reply=reply, interrupted=interrupted,
                     )
 
-                call = _Call(ws, seed, save, context["opening_id"], frame_idle_seconds=frame_idle_seconds)
+                call = _Call(ws, seed, save, context["opening_id"], memory_tool=tool,
+                             frame_idle_seconds=frame_idle_seconds)
                 await call.run(context["opening"], photo)
                 # stopped 之后页面可能马上续聊或整理，不要让它等待上游 TCP 关闭。
                 await release()
@@ -77,7 +82,11 @@ class SeedVoiceService:
 
 
 class _Call:
-    def __init__(self, ws, seed, save, opening_id, *, frame_idle_seconds=None):
+    def __init__(self, ws, seed, save, opening_id, *, memory_tool=None, frame_idle_seconds=None):
+        self.memory_tool = memory_tool
+        self.searched_turn = None
+        self.call_ids = set()
+        self.tool_tasks = set()
         self.ws, self.seed, self.save = ws, seed, save
         self.turns = Turns(seed.dialog_id, opening_id)
         self.audio_turn = None
@@ -132,10 +141,11 @@ class _Call:
                 else:
                     await upstream
             finally:
-                for task in (browser, upstream):
+                tasks = (browser, upstream, *self.tool_tasks)
+                for task in tasks:
                     task.cancel()
                 with CancelScope(shield=True):
-                    await asyncio.gather(browser, upstream, return_exceptions=True)
+                    await asyncio.gather(*tasks, return_exceptions=True)
             await self.flush(stopped=True)
         except (SeedError, InterviewError, asyncio.CancelledError) as exc:
             retrying_save = (self.stopping and bool(self.turns.pending) and isinstance(exc, InterviewError)
@@ -239,6 +249,13 @@ class _Call:
                 if not self.stopping:
                     raise SeedError("语音服务连接已中断。")
                 return
+            if kind == "response.function_call_arguments.done" and self.memory_tool and not self.stopping:
+                # 检索期间继续接收语音和打断事件。
+                turn = self.memory_turn(event)
+                task = asyncio.create_task(self.reply_memory(event, turn))
+                self.tool_tasks.add(task)
+                task.add_done_callback(self.tool_tasks.discard)
+                continue
             async with self.processing_event:
                 if kind.startswith(ASR):
                     await self.asr_event(event, kind.removeprefix(ASR))
@@ -247,6 +264,49 @@ class _Call:
                               "response.output_audio.started", "response.output_audio.delta",
                               "response.output_audio.done"}:
                     await self.response_event(event)
+
+    def memory_turn(self, event):
+        # 工具事件不创建新轮次。能确定属于当前轮时才允许查本人故事。
+        if not self.turns.pending:
+            return None
+        turn = self.turns.pending[-1]
+        qid, rid = event.get("question_id"), event.get("response_id")
+        if qid and qid not in (turn.question_id, turn.item_id):
+            return None
+        # response.created 有时只带 question_id，工具事件才第一次出现 response_id。
+        if rid and self.turns.by_id.get(("response_id", rid), turn) is not turn:
+            return None
+        if not qid and len(self.turns.pending) > 1 and (not rid or rid != turn.response_id):
+            return None
+        return turn
+
+    async def reply_memory(self, event, turn):
+        def current():
+            return (self.attached and not self.stopping and turn is not None
+                    and not turn.canceled and not turn.ended and self.turns.pending
+                    and self.turns.pending[-1] is turn)
+
+        calls = {
+            item["call_id"]: (item.get("name"), item.get("arguments"))
+            for item in event.get("items", []) if item.get("call_id") and item["call_id"] not in self.call_ids
+        }
+        if not calls:
+            return
+        self.call_ids.update(calls)
+        results = None
+        if current() and not turn.photo_message_id and turn is not self.searched_turn:
+            self.searched_turn = turn
+            try:
+                results = await asyncio.wait_for(asyncio.to_thread(self.memory_tool.run, calls), MEMORY_TIMEOUT)
+            except TimeoutError:
+                pass  # 超时就用空结果继续访谈。
+
+        if current() or (turn is None and self.attached and not self.stopping):
+            try:
+                await self.seed.send_tool_results(results or {cid: {"matches": []} for cid in calls})
+            except SeedError:
+                # 连接状态仍由 read_seed 统一处理。
+                return
 
     async def asr_event(self, event, kind):
         if kind not in {"started", "delta", "completed", "failed"}:

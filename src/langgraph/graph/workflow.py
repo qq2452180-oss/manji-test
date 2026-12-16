@@ -11,6 +11,7 @@ from langgraph.graph.state import CompiledStateGraph
 from ...service.story import StoryRepository
 from ...service.profile import ProfileService
 from ...service.life_event import LifeEventService
+from ...service.memory import MemoryService
 from ..node.interview import interview_node
 from ..node.memory_update import memory_update_node
 from ..node.summary import summary_node
@@ -35,6 +36,7 @@ def build_graph(
     *, story_repository: StoryRepository | None = None,
     profile_service: ProfileService | None = None,
     life_event_service: LifeEventService | None = None,
+    memory_service: MemoryService | None = None,
 ) -> CompiledStateGraph:
     """访谈节点生成首问及逐轮回复，每轮后暂停等待新输入。
 
@@ -45,7 +47,7 @@ def build_graph(
         checkpointer = InMemorySaver()
     builder = StateGraph(WorkflowState)
 
-    builder.add_node("interview", interview_node)
+    builder.add_node("interview", partial(interview_node, memory_service=memory_service))
     builder.add_node("writing", partial(writing_node, repository=story_repository))
     builder.add_node("memory_update", partial(
         memory_update_node, profile_service=profile_service,

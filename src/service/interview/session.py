@@ -111,11 +111,9 @@ class InterviewSessionManager:
             'interview_context': {},
         }
         context = initial['interview_context']
-        if not topic.get('chapter_title'):
-            stories = context.get('life_event_context', {}).get('stories', [])
-            title = next((story.get('chapter_title') for story in stories
-                          if story['story_id'] == revision['story_id']
-                          and story.get('chapter_id') == topic.get('chapter_id')), None)
+        if not topic.get('chapter_title') and self._stories is not None:
+            title = next((chapter['title'] for chapter in self._stories.list_user_chapters(user_id)
+                          if chapter['chapter_id'] == topic.get('chapter_id')), None)
             if title:
                 topic = {**topic, 'chapter_title': title}
         base = revision['base_story']

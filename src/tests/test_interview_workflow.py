@@ -2,7 +2,6 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timezone
 from io import BytesIO
 import json
 from threading import Barrier
@@ -21,7 +20,7 @@ from src.langgraph.node.interview import interview_node
 from src.langgraph.node.opening_context import SUPPLEMENT_OPENING_TASK
 from src.langgraph.node.summary import _user_materials
 from src.langgraph.node.writing import _build_writing_messages
-from src.service.interview import InterviewError, InterviewService
+from src.service.interview import InterviewError, InterviewMemoryService, InterviewService
 from src.service.catalog import CatalogError, CatalogRepository, CatalogService
 from src.service.life_event import LifeEventRepository
 from src.service.profile import ProfileRepository
@@ -54,8 +53,10 @@ def flow(monkeypatch):
             "stories": [deepcopy(base.history["previous_story"])],
         },
     }
-    base.inputs = Mock()
-    base.inputs.build.return_value = base.materials
+    profiles, events = Mock(), Mock()
+    profiles.get_profile.return_value = base.materials["user_profile"]
+    events.get_life_events.return_value = base.materials["life_event_context"]["events"]
+    base.inputs = Mock(wraps=InterviewMemoryService(profiles, events, base.story_repository))
     base.catalog = Mock(spec=CatalogService)
     base.catalog.get_enabled_topic.side_effect = lambda topic_id, **_: deepcopy(TOPIC) if topic_id == TOPIC_ID else None
     base.service = InterviewService(
@@ -157,7 +158,7 @@ def test_api_starts_a_global_interview_without_a_selected_topic(flow, interview_
     assert started["resume_mode"] == body.get("resume_mode")
     assert len(flow.repository.rows) == 1
     flow.catalog.get_enabled_topic.assert_not_called()
-    flow.inputs.build.assert_called_once_with(1, history=flow.history)
+    flow.inputs.build.assert_called_once_with(1, global_interview=True, history=flow.history)
     assert request_context(flow.model) == {
         **flow.materials, "selected_topic": None, "interview_scope": "global",
     }
@@ -246,8 +247,7 @@ def test_four_node_graph_generates_one_opening_and_pauses_after_each_reply(flow)
     assert opening.additional_kwargs["opening_context"] == {
         "mode": "returning_without_summary", "previous_story_id": None, "previous_story_summary": "",
     }
-    expected = {**flow.materials, "selected_topic": TOPIC}
-    expected.pop("previous_story_id")
+    expected = {"user_profile": flow.materials["user_profile"], "selected_topic": TOPIC}
     assert opening.additional_kwargs["interview_context"] == expected
     flow.model.assert_called_once()
 
@@ -263,19 +263,16 @@ def test_four_node_graph_generates_one_opening_and_pauses_after_each_reply(flow)
     assert PROFILE not in json.dumps(displayed, ensure_ascii=False)
 
 
-def test_selected_topic_and_memory_reach_first_and_following_questions(flow):
+def test_chapter_uses_topic_and_profile_for_first_and_following_questions(flow):
     started = flow.service.start(1, topic_id=TOPIC_ID)
     session_id = started["session_id"]
     assert started["selected_topic"] == TOPIC
-    expected = {**deepcopy(flow.materials), "selected_topic": deepcopy(TOPIC)}
-    expected.pop("previous_story_id")
+    expected = {"user_profile": deepcopy(flow.materials["user_profile"]), "selected_topic": deepcopy(TOPIC)}
     assert request_context(flow.model) == expected
-    assert request_text(flow.model).count(SUMMARY) == 1
+    assert SUMMARY not in request_text(flow.model) and EVENT not in request_text(flow.model)
     assert set(expected["selected_topic"]) == {"id", "chapter_id", "chapter_title", "title", "description"}
-    flow.story_repository.get_opening_history.assert_called_once_with(1)
-    flow.inputs.build.assert_called_once()
-    assert flow.inputs.build.call_args.args == (1,)
-    assert flow.inputs.build.call_args.kwargs == {"history": flow.history}
+    flow.story_repository.has_story.assert_called_once_with(1)
+    flow.inputs.build.assert_called_once_with(1, global_interview=False, history=None)
     saved = deepcopy(snapshot(flow, session_id).values["messages"][0].additional_kwargs)
 
     flow.materials["user_profile"]["basic_background"]["birthplace"] = "调用方后来修改的画像"
@@ -283,12 +280,11 @@ def test_selected_topic_and_memory_reach_first_and_following_questions(flow):
         response = flow.service.submit_text(1, session_id, text)
         assert response["selected_topic"] == TOPIC
         assert request_context(flow.model) == expected
-        assert request_text(flow.model).count(SUMMARY) == 1
-        assert all(marker in request_text(flow.model) for marker in (SUMMARY, PROFILE, EVENT))
+        assert SUMMARY not in request_text(flow.model) and EVENT not in request_text(flow.model)
         assert snapshot(flow, session_id).values["messages"][0].additional_kwargs == saved
     assert flow.model.call_count == 3
     flow.inputs.build.assert_called_once()
-    flow.story_repository.get_opening_history.assert_called_once()
+    flow.story_repository.get_opening_history.assert_not_called()
     flow.catalog.get_enabled_topic.assert_called_once_with(TOPIC_ID, user_id=1)
     displayed = flow.service.get_session(1, session_id)
     assert displayed["selected_topic"] == TOPIC
@@ -297,28 +293,43 @@ def test_selected_topic_and_memory_reach_first_and_following_questions(flow):
     assert flow.service.get_session(1, session_id)["selected_topic"] == TOPIC
 
 
+def test_resume_old_chapter_refreshes_only_profile_and_keeps_voice_history(flow, interview_client):
+    # 模拟旧章节快照中仍有完整的上篇故事和经历。
+    flow.inputs.build.return_value = deepcopy(flow.materials)
+    sid = flow.service.start(1, topic_id=TOPIC_ID, resume_mode="voice")["session_id"]
+    flow.service.submit_text(1, sid, "我小时候住在乡下。")
+    profile = {"basic_background": {"birthplace": "县城"}}
+    flow.inputs.build.return_value = {"user_profile": profile}
+    assert interview_client.post(f"/api/interviews/{sid}/resume").status_code == 200
+    flow.inputs.build.assert_called_with(1, global_interview=False)
+    expected = {"user_profile": profile, "selected_topic": TOPIC}
+    assert snapshot(flow, sid).values["interview_context"] == expected
+    voice = flow.service.seed_voice_context(1, sid, {})
+    flow.service.release_seed_voice(1, sid)
+    assert "县城" in voice["instructions"] and TOPIC["title"] in voice["instructions"]
+    assert all(marker not in voice["instructions"] for marker in (SUMMARY, PROFILE, EVENT))
+    assert any(turn["text"] == "我小时候住在乡下。" for turn in voice["history"])
+
+
 @pytest.mark.parametrize("latest", [
     {"user_profile": {"basic_background": {"birthplace": "后来更正为县城"}},
      "previous_story_id": 10,
      "life_event_context": {
          "events": [{"id": 9, "title": "搬家", "summary": "后来搬到了县城。"}],
          "stories": [
-             {"story_id": 7, "title": "更正后的工厂故事", "summary": "师傅教我操作机器。"},
              {"story_id": 10, "title": "搬家", "summary": "后来搬到了县城。"},
          ],
      }},
     {"user_profile": {}, "previous_story_id": None,
      "life_event_context": {"events": [], "stories": []}},
 ], ids=["updated", "cleared"])
-def test_api_resume_replaces_memory_and_survives_cold_restore(flow, interview_client, latest):
-    flow.materials["supplement_story"] = {"story_id": 7, "title": "原故事", "body": "本场补充的原稿。"}
-    session_id = flow.service.start(1, topic_id=TOPIC_ID, resume_mode="voice")["session_id"]
+def test_api_resume_replaces_global_memory_and_survives_cold_restore(flow, interview_client, latest):
+    session_id = flow.service.start(1, resume_mode="voice")["session_id"]
     flow.service.submit_text(1, session_id, "我小时候常走一条小路。")
     before = flow.service.get_session(1, session_id)
     expected = deepcopy(flow.repository.rows[int(session_id)]["context"])
     expected_context = expected[0]["data"]["additional_kwargs"]["interview_context"]
-    expected_context["user_profile"] = latest["user_profile"]
-    expected_context["life_event_context"] = latest["life_event_context"]
+    expected_context.update(latest)
     flow.inputs.build.return_value = deepcopy(latest)
     flow.model.reset_mock()
     flow.inputs.build.reset_mock()
@@ -332,7 +343,7 @@ def test_api_resume_replaces_memory_and_survives_cold_restore(flow, interview_cl
     assert flow.repository.rows[int(session_id)]["context"] == expected
     assert snapshot(flow, session_id).values["interview_context"] == expected_context
     assert flow.service.get_session(1, session_id) == before
-    flow.inputs.build.assert_called_once_with(1)
+    flow.inputs.build.assert_called_once_with(1, global_interview=True)
     flow.catalog.get_enabled_topic.assert_not_called()
     flow.model.assert_not_called()
 
@@ -344,7 +355,7 @@ def test_api_resume_replaces_memory_and_survives_cold_restore(flow, interview_cl
     assert snapshot(flow, session_id).values["interview_context"] == expected_context
     flow.service.submit_text(1, session_id, "路边有一棵老树。")
     assert request_context(flow.model) == expected_context
-    flow.inputs.build.assert_called_once_with(1)
+    flow.inputs.build.assert_called_once_with(1, global_interview=True)
 
 
 def test_resume_does_not_refresh_background_for_a_pending_reply(flow, interview_client):
@@ -873,7 +884,8 @@ def test_failed_opening_model_can_retry_the_same_session_without_creating_anothe
     assert request_context(flow.model)["selected_topic"] == deepcopy(TOPIC)
     assert flow.model.call_count == 2
     flow.inputs.build.assert_called_once()
-    flow.story_repository.get_opening_history.assert_called_once()
+    flow.story_repository.has_story.assert_called_once_with(1)
+    flow.story_repository.get_opening_history.assert_not_called()
 
 
 @pytest.mark.parametrize("legacy_photo_layout", [
@@ -1325,10 +1337,7 @@ def test_api_start_assembles_real_memory_service_for_topic_and_global_interviews
     profiles.get_profile.return_value = deepcopy(flow.materials["user_profile"])
     events = Mock(spec=LifeEventRepository)
     events.get_life_events.return_value = deepcopy(flow.materials["life_event_context"]["events"])
-    recent_time = datetime(2026, 11, 1, tzinfo=timezone.utc)
-    flow.story_repository.list_for_interview = Mock(return_value=[{
-        "story_id": 7, "title": "初到工厂", "created_at": recent_time,
-    }])
+    flow.story_repository.list_for_interview = Mock()
     catalog_repository = Mock(spec=CatalogRepository)
     catalog_repository.get_enabled_topic.side_effect = flow.catalog.get_enabled_topic
     monkeypatch.setattr(application, "CatalogRepository", Mock(return_value=catalog_repository))
@@ -1350,15 +1359,19 @@ def test_api_start_assembles_real_memory_service_for_topic_and_global_interviews
         supplied = request_context(flow.model)
         assert supplied["user_profile"] == flow.materials["user_profile"]
         assert "previous_story" not in supplied
-        assert supplied["life_event_context"]["events"] == flow.materials["life_event_context"]["events"]
-        assert supplied["life_event_context"]["stories"][0]["created_at"] == recent_time.isoformat()
         if body.get("topic_id"):
+            events.get_life_events.assert_not_called()
+            flow.story_repository.get_opening_history.assert_not_called()
+            assert "life_event_context" not in supplied
             assert "previous_story_id" not in supplied
             assert supplied["selected_topic"] == deepcopy(TOPIC)
             assert result["selected_topic"] == TOPIC
             assert result["interview_scope"] == "chapter"
             catalog_repository.get_enabled_topic.assert_called_once_with(TOPIC_ID, user_id=1)
         else:
+            events.get_life_events.assert_called_once_with(1)
+            flow.story_repository.get_opening_history.assert_called_once_with(1)
+            assert supplied["life_event_context"] == flow.materials["life_event_context"]
             assert supplied["previous_story_id"] == 7
             assert supplied["selected_topic"] is None
             assert supplied["interview_scope"] == "global"
@@ -1371,9 +1384,7 @@ def test_api_start_assembles_real_memory_service_for_topic_and_global_interviews
         assert flow.repository.rows == before
 
     profiles.get_profile.assert_called_once_with(1)
-    events.get_life_events.assert_called_once_with(1)
-    flow.story_repository.get_opening_history.assert_called_once_with(1)
-    flow.story_repository.list_for_interview.assert_called_once_with(1)
+    flow.story_repository.list_for_interview.assert_not_called()
     flow.model.assert_called_once()
     flow.inputs.build.assert_not_called()
 

@@ -53,10 +53,12 @@ SCHEMA_FILES = (
     "content/0025_chapter_decade_title.sql",
     "content/0026_biography_cover.sql",
     "interview/0027_archive_without_story.sql",
+    "memory/0028_story_memory.sql",
+    "memory/0029_remove_chunking_version.sql",
 )
 BUSINESS_TABLES = {
     "users", "interview_sessions", "media", "user_profiles", "life_events", "chapter", "story", "topic", "story_revisions", "biography", "rtc_calls",
-    "user_basic_info", "biography_cover",
+    "user_basic_info", "biography_cover", "story_memory_chunk",
 }
 
 
@@ -371,7 +373,7 @@ def test_failure_rolls_back_all_tables_function_and_ledger(database_url, schema_
         assert apply_migrations(connection) == current_versions()
 
 
-@pytest.mark.parametrize("table", ["user_profiles", "life_events", "topic", "birth_decade_options"])
+@pytest.mark.parametrize("table", ["user_profiles", "life_events", "topic", "birth_decade_options", "story_memory_chunk"])
 def test_schema_check_requires_application_tables(database_url, table):
     with psycopg.connect(database_url, autocommit=True) as connection:
         apply_migrations(connection)
@@ -386,6 +388,7 @@ def test_schema_check_requires_application_tables(database_url, table):
     ("story", "summary"), ("user_profiles", "profile_data"), ("life_events", "summary"),
     ("chapter", "is_enabled"), ("chapter", "decade_title"), ("topic", "description"),
     ("topic", "source"), ("user_basic_info", "real_name"), ("interview_sessions", "archived_without_story"),
+    ("story_memory_chunk", "embedding"),
 ])
 def test_schema_check_detects_missing_application_column(database_url, table, column):
     with psycopg.connect(database_url, autocommit=True) as connection:
@@ -834,6 +837,80 @@ def test_basic_info_enforces_required_fields_and_one_row_per_user(database_url):
             connection.execute(insert, (owner, 60, 'female', '工人'))
         connection.execute("DELETE FROM users WHERE id = %s", (owner,))
         assert connection.execute("SELECT * FROM user_basic_info").fetchall() == []
+
+
+def test_story_memory_upgrade_preserves_stories_and_enforces_chunk_constraints(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        _install_previous_schema(connection, 27)
+        (owner,), (other,) = connection.execute(
+            "INSERT INTO users (username, password) VALUES ('member', 'hash'), ('other', 'hash') RETURNING id"
+        ).fetchall()
+        story_id = connection.execute(
+            "INSERT INTO story (user_id, title, body) VALUES (%s, '进厂学徒', '周师傅借车给我。') RETURNING id",
+            (owner,),
+        ).fetchone()[0]
+        before = connection.execute("SELECT * FROM story").fetchall()
+        assert plan_migrations(connection) == current_versions()[27:]
+        assert apply_migrations(connection) == current_versions()[27:]
+        check_schema(connection)
+        assert connection.execute("SELECT * FROM story").fetchall() == before
+        assert connection.execute("SELECT * FROM story_memory_chunk").fetchall() == []
+
+        insert = (
+            "INSERT INTO story_memory_chunk (user_id, story_id, story_version, chunk_index, chunk_text, "
+            "embedding_model, embedding) "
+            "VALUES (%s, %s, 1, 0, '周师傅借车给我。', 'test', array_fill(1::real, ARRAY[512])) "
+            "RETURNING id, create_time"
+        )
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            connection.execute(insert, (other, story_id))
+        chunk_id, created = connection.execute(insert, (owner, story_id)).fetchone()
+        assert chunk_id > 0 and created.tzinfo is not None
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            connection.execute(insert, (owner, story_id))
+
+        update = sql.SQL("UPDATE story_memory_chunk SET {} = %s")
+        for column, value in [
+            ("story_version", 0), ("chunk_index", -1),
+            ("chunk_text", " \n"), ("embedding_model", "\t"),
+        ]:
+            with pytest.raises(psycopg.errors.CheckViolation):
+                connection.execute(update.format(sql.Identifier(column)), (value,))
+        invalid_vectors = [[], [1.0] * 511, [1.0] * 513, [[1.0] * 256 for _ in range(2)], [0.0] * 512]
+        for element in (None, float("nan"), float("inf"), float("-inf")):
+            invalid_vectors.append([1.0] * 511 + [element])
+        for vector in invalid_vectors:
+            with pytest.raises(psycopg.errors.CheckViolation):
+                connection.execute("UPDATE story_memory_chunk SET embedding = %s::real[]", (vector,))
+
+        assert apply_migrations(connection) == []
+        connection.execute("UPDATE story SET body = '哥哥借车给我。', version = version + 1 WHERE id = %s", (story_id,))
+        assert connection.execute(
+            "SELECT c.id, c.story_version, s.version FROM story_memory_chunk c JOIN story s ON s.id = c.story_id"
+        ).fetchall() == [(chunk_id, 1, 2)]
+        connection.execute("DELETE FROM story WHERE id = %s", (story_id,))
+        assert connection.execute("SELECT * FROM story_memory_chunk").fetchall() == []
+
+
+def test_remove_chunking_version_preserves_existing_story_memory(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        _install_previous_schema(connection, 28)
+        connection.execute(
+            "WITH owner AS (INSERT INTO users (username, password) VALUES ('member', 'hash') RETURNING id), "
+            "source AS (INSERT INTO story (user_id, title, body, version) "
+            "SELECT id, '婚礼', '哥哥借车给我。', 3 FROM owner RETURNING user_id, id, version, body) "
+            "INSERT INTO story_memory_chunk (user_id, story_id, story_version, chunk_index, chunk_text, "
+            "embedding_model, chunking_version, embedding) "
+            "SELECT user_id, id, version, 0, body, 'test', 1, array_fill(1::real, ARRAY[512]) FROM source"
+        )
+        before = connection.execute(
+            "SELECT to_jsonb(c) - 'chunking_version' FROM story_memory_chunk c"
+        ).fetchone()[0]
+        assert apply_migrations(connection) == current_versions()[28:]
+        assert connection.execute("SELECT to_jsonb(c) FROM story_memory_chunk c").fetchone()[0] == before
+        assert before["story_version"] == 3
+        assert apply_migrations(connection) == []
+        check_schema(connection)
 
 
 def test_session_upgrade_grants_one_window_to_existing_members(database_url, schema_directory):

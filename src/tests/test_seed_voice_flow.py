@@ -4,6 +4,7 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager, contextmanager
 import json
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -42,6 +43,8 @@ class QueueProvider:
             event("response.output_audio.done", **opening_audio_ids),
         ]
         self.on_audio = []
+        self.on_tool_results = []
+        self.tool_results = []
         self.on_trigger = []
         self.photo_inputs = []
         self.on_commit = []
@@ -53,8 +56,10 @@ class QueueProvider:
         self.close_delay = 0
 
     @asynccontextmanager
-    async def session(self, instructions, history, *, voice, with_image=False):
+    async def session(self, instructions, history, *, voice, with_image=False, tools=()):
         self.connections += 1
+        self.tools = tools
+        self.instructions = instructions
         self.history = history
         self.voice = voice
         self.with_image = with_image
@@ -80,6 +85,11 @@ class QueueProvider:
     async def send_audio(self, pcm):
         self.audio.append(pcm)
         for message in self.on_audio:
+            self.events.put_nowait(message)
+
+    async def send_tool_results(self, results):
+        self.tool_results.append(results)
+        for message in self.on_tool_results:
             self.events.put_nowait(message)
 
     async def send_image(self, jpeg):
@@ -645,6 +655,105 @@ def test_next_response_arrives_before_its_asr_and_late_previous_events_keep_thei
         ]
         ws.send_json(event("stop"))
         receive_through(ws, "stopped")
+
+
+def request_memory(voice, search):
+    voice.client.app.state.seed_voice.memory_service = Mock(search_memory=search)
+    item = {"name": "search_memory", "call_id": "a", "arguments": '{"query":"婚礼 借车"}'}
+    voice.provider.on_audio = [
+        event(ASR + "completed", item_id="q", transcript="结婚时谁借给我车？"),
+        event("response.created", question_id="q"),
+        event("response.function_call_arguments.done", response_id="r", items=[item, dict(item, call_id="b")]),
+    ]
+
+
+@pytest.mark.parametrize(("hit", "matches", "reply"), [
+    ({"title": "婚礼", "chunk_text": "周师傅借过车。", "score": 0.88},
+     [{"title": "婚礼", "content": "周师傅借过车。"}], "您说的是周师傅吗？"),
+    (None, [], "您还记得当时有哪些人在场吗？"),
+])
+def test_voice_searches_once_for_current_user_and_saves_only_final_reply(voice, hit, matches, reply):
+    search = Mock(return_value=hit)
+    request_memory(voice, search)
+    voice.provider.on_audio.append(voice.provider.on_audio[-1])  # 重复投递同一批调用。
+    voice.provider.on_tool_results = [
+        event("response.output_text.done", response_id="r", text=reply),
+        event("response.output_audio.started", response_id="r"),
+        event("response.output_audio.delta", delta=base64.b64encode(SOUND).decode()),
+        event("response.output_audio.done", response_id="r"),
+    ]
+    with connected(voice) as ws:
+        tool, = voice.provider.tools
+        assert tool["type"] == "function" and tool["name"] == "search_memory"
+        assert "search_memory" in voice.provider.instructions
+        ws.send_bytes(MIC)
+        frames = receive_through(ws, "turn.saved")
+        assert "周师傅借过车。" not in str(frames)
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+    search.assert_called_once_with(1, "婚礼 借车")
+    assert voice.provider.tool_results == [{"a": {"matches": matches}, "b": {"matches": []}}]
+    assert messages(voice) == [
+        ("assistant", voice.opening), ("user", "结婚时谁借给我车？"), ("assistant", reply),
+    ]
+
+
+def test_voice_memory_timeout_does_not_block_next_turn(voice, monkeypatch):
+    monkeypatch.setattr("src.service.voice.service.MEMORY_TIMEOUT", 0.05)
+    release = Event()
+
+    def search(user_id, query):
+        release.wait(2)
+        return {"title": "婚礼", "chunk_text": "周师傅借过车。"}
+
+    voice.client.app.state.seed_voice.memory_service = Mock(search_memory=search)
+    with connected(voice) as ws:
+        for index in (1, 2):
+            key = str(index)
+            voice.provider.on_audio = [
+                event(ASR + "completed", item_id=key, transcript="那辆车呢？"),
+                event("response.created", question_id=key, response_id=key),
+                event("response.function_call_arguments.done", items=[{
+                    "call_id": key, "name": "search_memory", "arguments": '{"query":"借车"}',
+                }]),
+            ]
+            voice.provider.on_tool_results = [
+                event("response.output_text.done", response_id=key, text="能再说说吗？"),
+                event("response.output_audio.done", response_id=key),
+            ]
+            ws.send_bytes(MIC)
+            receive_through(ws, "turn.saved")
+            release.set()
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+    assert voice.provider.tool_results == [
+        {"1": {"matches": []}}, {"2": {"matches": [{"title": "婚礼", "content": "周师傅借过车。"}]}},
+    ]
+
+
+def test_barge_in_drops_late_memory_result(voice):
+    started, release = Event(), Event()
+
+    def search(user_id, query):
+        started.set()
+        release.wait(2)
+        return {"title": "婚礼", "chunk_text": "周师傅借过车。"}
+
+    request_memory(voice, search)
+    with connected(voice) as ws:
+        ws.send_bytes(MIC)
+        assert started.wait(1)
+        voice.provider.on_audio = [
+            event("response.canceled", question_id="q"),
+            event(ASR + "completed", item_id="next", transcript="先讲讲别的吧。"),
+        ]
+        ws.send_bytes(MIC)
+        receive_through(ws, "interrupt")
+        release.set()
+        receive_through(ws, "caption")
+        ws.send_json(event("stop"))
+        receive_through(ws, "stopped")
+    assert voice.provider.tool_results == []
 
 
 def test_barge_in_drops_old_audio_while_the_next_reply_plays(voice):

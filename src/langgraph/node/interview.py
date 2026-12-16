@@ -6,6 +6,8 @@ import json
 from langchain_core.messages import AIMessage, HumanMessage
 
 from ...common.dialogue.message_ids import next_message_id
+from ...service.memory import MemoryService
+from ...service.memory.tool import MemoryTool
 from ..llm import call_qwen
 from ..prompt import load_interview_system_prompt
 from ..state import WorkflowState
@@ -18,7 +20,7 @@ from .interview_context import (
 )
 
 
-def interview_node(state: WorkflowState) -> WorkflowState:
+def interview_node(state: WorkflowState, *, memory_service: MemoryService | None = None) -> WorkflowState:
     """首问和后续问答共用模型；首条消息持久化本场使用的记忆。"""
     messages = state.get("messages", [])
     metadata = {}
@@ -78,11 +80,14 @@ def interview_node(state: WorkflowState) -> WorkflowState:
                         "从已有记忆中选一个适合继续聊的真实往事线索；只有用途疑问或没有可用经历时，"
                         "从过去熟悉的一段生活找一个容易回答的入口，明确所聊的人生阶段，不默认询问近况。"
                         "首问只给一个回答任务，不附加其他问题或猜测的选项。"))
+    options = {}
+    if messages and memory_service is not None and state.get("user_id"):
+        options["memory_tool"] = MemoryTool(memory_service, state["user_id"])
     raw = call_qwen([
-        ("system", load_interview_system_prompt()),
+        ("system", load_interview_system_prompt(interview_context)),
         *background,
         *history,
-    ], json_output=False, enable_thinking=False)
+    ], json_output=False, enable_thinking=False, **options)
     assistant_text = _reply_text(raw)
     reply = AIMessage(
         id=next_message_id(messages), content=assistant_text, additional_kwargs=metadata,

@@ -1,5 +1,7 @@
 """保存故事及访谈所属章节；连接退出时提交事务。"""
 
+from collections.abc import Callable
+
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -10,8 +12,11 @@ from .scope import readable_story_sql
 
 
 class StoryRepository(StoryRevisionRepository):
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, on_created: Callable[[int, int], None] | None = None,
+    ) -> None:
         self._database_url = database_url
+        self._on_created = on_created
 
     def _connect(self):
         if not self._database_url:
@@ -144,6 +149,9 @@ class StoryRepository(StoryRevisionRepository):
                 "RETURNING id",
                 (user_id, title, body, chapter_id, source_session_id, Jsonb(saved_layout)),
             ).fetchone()
+        # 只在新故事提交后通知，后台任务才能读到正文。
+        if self._on_created is not None:
+            self._on_created(user_id, row["id"])
         return row["id"]
 
     def get_by_session(self, user_id: int, source_session_id: str) -> dict | None:
@@ -190,8 +198,15 @@ class StoryRepository(StoryRevisionRepository):
             raise ValueError("未找到该用户的故事")
         return row
 
+    def has_story(self, user_id: int) -> bool:
+        """章节开场判断初访时无需读取故事内容。"""
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM story WHERE user_id = %s LIMIT 1", (user_id,),
+            ).fetchone() is not None
+
     def get_opening_history(self, user_id: int) -> dict:
-        """在同一查询快照中判断历史，并读取最近一篇已有章节的故事。"""
+        """在同一查询快照中判断历史，并读取最近创建的一篇可读故事。"""
         with self._connect() as connection:
             return connection.execute(
                 "SELECT EXISTS (SELECT 1 FROM story WHERE user_id = %s) AS has_story, "

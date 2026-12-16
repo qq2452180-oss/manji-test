@@ -3,7 +3,6 @@
 #app [data-testid="connected-interview-page"] .prototype-interview-action,
 #app [data-testid="connected-interview-page"] [data-testid="send-answer"],
 #app [data-testid="connected-interview-page"] .prototype-interview-secondary[data-testid="finish-interview"],
-#app [data-testid="call-summary"] [data-testid="generate-biography"],
 #app [data-testid="connected-home-page"] .decade-confirm,
 #app [data-testid="connected-login-page"] .account-form:has(#login-phone) .account-submit {
   --connected-button-background: #c74708;

@@ -379,15 +379,17 @@ Page({
       else await this.readSession();
       if (!this.current() || !this._visible || this.data.closed || this.data.readOnly) return;
       const writable = this.data.canFinish;
-      const answer = await new Promise(resolve => wx.showModal({
-        title: writable ? '把讲述整理成故事？' : '讲述已暂停',
-        content: writable ? '小暖会整理已保存的问答。'
-          : '再讲几句回忆，就可以整理成故事。已保存的问答可以下次接着聊。',
-        confirmText: writable ? '开始整理' : '下次再聊', cancelText: writable ? '稍后再说' : '留在这里',
-        success: resolve, fail: () => resolve({}),
-      }));
-      if (!this.current() || !this._visible || !answer.confirm) return;
-      if (!writable) { this.goHome(); return; }
+      if (this.data.mode !== 'voice' || !writable) {
+        const answer = await new Promise(resolve => wx.showModal({
+          title: writable ? '把讲述整理成故事？' : '讲述已暂停',
+          content: writable ? '小暖会整理已保存的问答。'
+            : '再讲几句回忆，就可以整理成故事。已保存的问答可以下次接着聊。',
+          confirmText: writable ? '开始整理' : '下次再聊', cancelText: writable ? '稍后再说' : '留在这里',
+          success: resolve, fail: () => resolve({}),
+        }));
+        if (!this.current() || !this._visible || !answer.confirm) return;
+        if (!writable) { this.goHome(); return; }
+      }
       let job, submitError;
       try { job = await api.request(this.path('/finish-background'), { method: 'POST' }); }
       catch (err) {

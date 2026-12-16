@@ -83,7 +83,7 @@ test('a failed photo request keeps the selected photo when only an older matchin
   assert.match(page.data.error, /无法上传照片/);
 });
 
-test('an acknowledged voice stop precedes background writing, an unknown POST outcome is queried', async t => {
+test('a voice hangup submits without confirmation after saving and queries an unknown POST outcome', async t => {
   const session = writableSession('voice');
   const order = [];
   const { page, visited } = pageFor(t, {
@@ -104,12 +104,43 @@ test('an acknowledged voice stop precedes background writing, an unknown POST ou
       return { session_id: '15', status: 'running' };
     },
   });
+  const modal = t.mock.method(wx, 'showModal');
   await page.refresh();
   await page.startVoice();
   await page.finish();
+  assert.equal(modal.mock.callCount(), 0);
   assert.deepEqual(order, ['start', 'stop', 'submit', 'query']);
   assert.deepEqual(finishing.list('7'), ['15']);
   assert.deepEqual(visited, ['/pages/home/index']);
+});
+
+test('ending a text interview still waits for confirmation and respects cancellation', async t => {
+  const { page, visited } = pageFor(t, { session: writableSession('text') });
+  const modal = t.mock.method(wx, 'showModal', options => options.success({ confirm: false }));
+  await page.refresh();
+  await page.startText();
+  await page.finish();
+  assert.equal(modal.mock.callCount(), 1);
+  assert.equal(modal.mock.calls[0].arguments[0].title, '把讲述整理成故事？');
+  assert.equal(page.data.error, '');
+  assert.deepEqual(visited, []);
+});
+
+test('hanging up before speaking keeps the pause notice and does not submit', async t => {
+  const session = writableSession('voice');
+  session.messages = session.messages.slice(0, 1);
+  const { page, visited } = pageFor(t, {
+    session, openVoice: () => ({ async start() {}, async stop() {} }),
+  });
+  const modal = t.mock.method(wx, 'showModal');
+  await page.refresh();
+  await page.startVoice();
+  await page.finish();
+  assert.equal(modal.mock.callCount(), 1);
+  assert.equal(modal.mock.calls[0].arguments[0].title, '讲述已暂停');
+  assert.equal(page.data.error, '');
+  assert.deepEqual(visited, ['/pages/home/index']);
+  assert.deepEqual(finishing.list('7'), []);
 });
 
 test('an uncertain voice stop requires record reconciliation and blocks writing', async t => {

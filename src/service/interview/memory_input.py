@@ -29,19 +29,20 @@ class InterviewMemoryService:
         self._events = events
         self._stories = stories
 
-    def build(self, user_id: int, *, history: dict | None = None) -> dict:
-        """读取本人全部故事摘要；上一篇仅用 ID 引用，章节入口移除该标记。"""
+    def build(self, user_id: int, *, global_interview: bool, history: dict | None = None) -> dict:
+        """两种访谈都加载画像，仅全局访谈补充经历索引和最近一篇故事摘要。"""
+        memory = {"user_profile": self._profiles.get_profile(user_id) or {}}
+        if not global_interview:
+            return memory
+
         if history is None:
             history = self._stories.get_opening_history(user_id)
-        stories = self._stories.list_for_interview(user_id)
-        return {
-            "user_profile": self._profiles.get_profile(user_id) or {},
-            "previous_story_id": history["previous_story"]["story_id"] if history["previous_story"] else None,
-            "life_event_context": {
-                "events": self._events.get_life_events(user_id),
-                "stories": [
-                    {**story, "created_at": story["created_at"].isoformat()}
-                    for story in stories
-                ],
-            },
+        previous = history["previous_story"]
+        if previous and not (previous["summary"] or "").strip():
+            previous = None
+        memory["previous_story_id"] = previous["story_id"] if previous else None
+        memory["life_event_context"] = {
+            "events": self._events.get_life_events(user_id),
+            "stories": [previous] if previous else [],
         }
+        return memory

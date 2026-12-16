@@ -1,6 +1,8 @@
 """创建应用并装配共享服务；具体接口放在对应的 API 目录。"""
 
+import asyncio
 from contextlib import asynccontextmanager
+import logging
 import os
 from pathlib import Path
 
@@ -8,6 +10,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from openai import OpenAI
 from starlette.concurrency import run_in_threadpool
 
 from ..common.tencent_rtc import TencentRtcProvider
@@ -27,6 +30,7 @@ from ..service.life_event import LifeEventRepository, LifeEventService
 from ..service.profile import ProfileRepository, ProfileService
 from ..service.media import LocalMediaStorage, MediaRepository, MediaService
 from ..service.media.errors import MediaError
+from ..service.memory import MemoryService, bailian_embedder
 from ..service.story import StoryRepository
 from ..service.biography import BiographyRepository, BiographyService
 from ..service.biography.cover import BiographyCoverService
@@ -43,6 +47,7 @@ from .rtc.config import load_rtc_provider
 from .rtc.router import router as rtc_router
 from .voice.router import router as voice_router
 
+logger = logging.getLogger(__name__)
 SRC_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SRC_DIR.parent
 
@@ -71,7 +76,27 @@ def create_app(
             LocalMediaStorage(root / "files"),
             max_bytes=max_photo_bytes,
         )
-        stories = StoryRepository(dsn)
+        loop = asyncio.get_running_loop()
+        memory = embedding_client = None
+        if dsn and os.getenv("API_KEY") and os.getenv("BASE_URL"):
+            embedding_client = OpenAI(
+                api_key=os.environ["API_KEY"], base_url=os.environ["BASE_URL"],
+                timeout=15, max_retries=0,
+            )
+            memory = MemoryService(dsn, bailian_embedder(embedding_client))
+
+        def index_story(user_id: int, story_id: int) -> None:
+            try:
+                memory.index_story(user_id, story_id)
+            except Exception as exc:
+                logger.warning("故事向量化失败 story_id=%s error=%s", story_id, type(exc).__name__)
+
+        def on_story_created(user_id: int, story_id: int) -> None:
+            asyncio.run_coroutine_threadsafe(
+                run_in_threadpool(index_story, user_id, story_id), loop,
+            )
+
+        stories = StoryRepository(dsn, on_created=on_story_created if memory else None)
         interviews = InterviewSessionRepository(dsn)
         profiles = ProfileRepository(dsn)
         events = LifeEventRepository(dsn)
@@ -84,6 +109,7 @@ def create_app(
                 story_repository=stories,
                 profile_service=ProfileService(profiles, interviews),
                 life_event_service=LifeEventService(events, stories, profiles),
+                memory_service=memory,
             ), app.state.media, interviews,
             story_repository=stories,
             memory_inputs=InterviewMemoryService(profiles, events, stories),
@@ -95,7 +121,9 @@ def create_app(
         # RTC 仅使用进程内存（单实例、单 worker）；消息仍由现有访谈服务保存。
         app.state.rtc = DirectRtcService(provider, app.state.interview) if provider is not None else None
         seed = seed_provider if seed_provider is not None else SeedRealtimeProvider.from_env()
-        app.state.seed_voice = SeedVoiceService(seed, app.state.interview) if seed is not None else None
+        app.state.seed_voice = (
+            SeedVoiceService(seed, app.state.interview, memory_service=memory) if seed is not None else None
+        )
         try:
             yield
         finally:
@@ -103,6 +131,8 @@ def create_app(
             app.state.catalog.close()
             if app.state.rtc is not None:
                 await run_in_threadpool(app.state.rtc.close)
+            if embedding_client is not None:
+                embedding_client.close()
 
     app = FastAPI(title="慢记 LangGraph 本地接入", lifespan=lifespan)
     app.add_exception_handler(InterviewError, interview_error)

@@ -39,4 +39,29 @@ defineProps({ mode: String, hint: String });
   .interview-choice svg { width:45px; height:45px; padding:10px; border-radius:14px; }
   .interview-choice + .interview-choice::before { left:68px; }
 }
+
+.is-button-stack .interview-choice {
+  display:flex; justify-content:center; gap:11px; min-height:62px; padding:12px 10px;
+  border:1.7px solid #b84007; border-radius:34px; background:#fffdf8; color:#b84007;
+  box-shadow:0 3px 0 #85411d1a; font-size:calc(19px * var(--manji-text-scale,1));
+  line-height:1.35; letter-spacing:.035em; text-align:center; outline-offset:3px;
+  transition:transform .12s,background-color .15s,box-shadow .15s;
+}
+.is-button-stack .interview-choice::before,
+.is-button-stack .interview-choice::after { content:none; }
+.is-button-stack .interview-choice svg {
+  flex:none; width:1.3em; height:1.3em; padding:0; border-radius:0; background:none; color:inherit;
+}
+.is-button-stack .interview-choice:has(> .voice) {
+  background:#c74708; color:#fffdf8; border-color:transparent;
+  box-shadow:0 3px 0 #c1764f,0 7px 14px #85411d1a;
+}
+@media (hover:hover) {
+  .is-button-stack .interview-choice:hover:enabled { transform:translateY(-1px); background:#f3e7d8; }
+  .is-button-stack .interview-choice:has(> .voice):hover:enabled { background:#b84007; }
+}
+.is-button-stack .interview-choice:active:enabled {
+  transform:translateY(2px) scale(.985); background:#f3e7d8; box-shadow:none;
+}
+.is-button-stack .interview-choice:has(> .voice):active:enabled { background:#a73806; }
 </style>

@@ -81,7 +81,8 @@ def voice_context(manager, session_id, start):
     else:
         raise InterviewError("语音恢复参数无效", 422)
 
-    instructions = [load_interview_system_prompt()]
+    context = saved_interview_context(messages)
+    instructions = [load_interview_system_prompt(context)]
     plan = saved_interview_plan(messages)
     if plan is not None:
         instructions.append(planning_context_data(plan))
@@ -89,7 +90,6 @@ def voice_context(manager, session_id, start):
         old_opening = saved_opening_context(messages)
         if old_opening and old_opening["mode"] == "recap":
             instructions.append(opening_context_data(old_opening))
-    context = saved_interview_context(messages)
     if context is not None:
         instructions.append(interview_context_data(context))
     # 开场是助手先说的，不能作为 dialog_context 的第一轮；把它放进 instructions。

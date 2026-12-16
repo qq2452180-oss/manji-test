@@ -90,6 +90,26 @@ def test_session_stream_and_close_with_pending_transcript(monkeypatch, call_voic
     socket.close.assert_awaited_once()
 
 
+def test_session_registers_tool_and_replies_by_call_id(monkeypatch):
+    socket = fake_upstream(monkeypatch, CREATED)
+    tools = [{"type": "function", "name": "search_memory"}]
+    results = {"a": {"matches": [{"title": "婚礼", "content": "借过车。"}]}, "b": {"matches": []}}
+
+    async def exchange():
+        async with SeedRealtimeProvider("test-key").session("访谈", [], tools=tools) as seed:
+            await seed.send_tool_results(results)
+
+    asyncio.run(exchange())
+    create, reply, _ = sent_frames(socket)
+    assert create["session"]["tools"] == tools
+    assert reply["type"] == "conversation.item.create"
+    assert [item["call_id"] for item in reply["items"]] == ["a", "b"]
+    for item in reply["items"]:
+        assert item["type"] == "message" and item["role"] == "tool"
+        content, = item["content"]
+        assert content["type"] == "input_text" and json.loads(content["text"]) == results[item["call_id"]]
+
+
 @pytest.mark.parametrize("history", [[], [{"role": "user", "text": "以前的家。"}]])
 def test_image_session_adds_video_and_sends_one_jpeg(monkeypatch, history):
     socket = fake_upstream(monkeypatch, CREATED)

@@ -1,0 +1,480 @@
+diff --git a/src/service/story/memory.py b/src/service/story/memory.py
+new file mode 100644
+index 0000000..03e9ceb
+--- /dev/null
++++ b/src/service/story/memory.py
+@@ -0,0 +1,194 @@
++"""手动索引一篇可读故事，按用户检索当前版本的正文片段。"""
++
++from collections.abc import Callable
++from math import fsum, hypot, isfinite
++import re
++
++from openai import OpenAI
++import psycopg
++from psycopg.rows import dict_row
++
++from .layout import split_story_paragraphs
++from .scope import readable_story_sql
++
++MODEL = "text-embedding-v4"
++DIMENSIONS = 512
++MAX_CHARS = 200
++BATCH_SIZE = 10
++Embed = Callable[[list[str]], list[list[float]]]
++
++_SENTENCE_END = re.compile(r'(?:[。！？!?]+[”’」』）】"]*|\n)')
++_PAUSE = re.compile(r"[，、；：,;:]")
++
++
++def split_story(body: str) -> list[str]:
++    """合并短段，长文优先在句末拆分。只规范段落边界，不添加标题。"""
++    text = "\n".join(split_story_paragraphs(body))
++    chunks = []
++    start = 0
++    while start < len(text):
++        end = min(start + MAX_CHARS, len(text))
++        if end < len(text):
++            for pattern in (_SENTENCE_END, _PAUSE):
++                cut = max((m.end() for m in pattern.finditer(text, start, end)), default=0)
++                if cut:
++                    end = cut
++                    break
++        excerpt = text[start:end].strip()
++        if excerpt:
++            chunks.append(excerpt)
++        start = end
++    return chunks
++
++
++def bailian_embedder(client: OpenAI) -> Embed:
++    """由调用方管理客户端的凭证、超时和关闭。每批返回与输入顺序相同的向量。"""
++    def embed(texts: list[str]) -> list[list[float]]:
++        response = client.embeddings.create(
++            model=MODEL, input=texts, dimensions=DIMENSIONS, encoding_format="float",
++        )
++        items = sorted(response.data, key=lambda item: item.index)
++        if [item.index for item in items] != list(range(len(texts))):
++            raise ValueError("向量返回编号不完整或重复")
++        return [item.embedding for item in items]
++
++    return embed
++
++
++def _norm(vector: list[float]) -> float:
++    if len(vector) != DIMENSIONS or not all(
++        type(value) in (int, float) and isfinite(value) for value in vector
++    ):
++        raise ValueError("向量维度或数值无效")
++    norm = hypot(*vector)
++    if not isfinite(norm) or norm == 0:
++        raise ValueError("向量长度无效")
++    return norm
++
++
++# 排名和读取原文使用同一套资格判断。SQL 中的别名是固定常量。
++_ELIGIBLE = f"""
++    FROM story_memory_chunk AS c
++    JOIN story AS s ON s.user_id = c.user_id AND s.id = c.story_id
++    WHERE c.user_id = %s AND c.story_version = s.version
++      AND c.embedding_model = %s
++      AND {readable_story_sql("s")}
++"""
++
++
++def _best_match(rows: list[dict], query: list[float], min_score: float) -> dict | None:
++    length = hypot(*query)
++    best = None
++    for row in rows:
++        candidate = row["embedding"]
++        denominator = length * _norm(candidate)
++        score = fsum(a * b for a, b in zip(query, candidate)) / denominator
++        score = max(-1.0, min(1.0, score))
++        if score >= min_score and (best is None or score > best["score"]):
++            best = {**row, "score": score}
++    return best
++
++
++class StoryMemoryService:
++    def __init__(self, database_url: str, embed: Embed, *, min_score: float):
++        if not database_url:
++            raise ValueError("缺少数据库连接配置")
++        if not -1 <= min_score <= 1:
++            raise ValueError("余弦相似度阈值必须在 -1 到 1 之间")
++        self._database_url = database_url
++        self._embed = embed
++        self._min_score = min_score
++
++    def _connect(self):
++        return psycopg.connect(self._database_url, row_factory=dict_row, connect_timeout=5)
++
++    def _vectors(self, texts: list[str]) -> list[list[float]]:
++        vectors = []
++        for offset in range(0, len(texts), BATCH_SIZE):
++            batch = texts[offset:offset + BATCH_SIZE]
++            result = self._embed(batch)
++            if len(result) != len(batch):
++                raise ValueError("向量数量与输入不符")
++            for vector in result:
++                _norm(vector)
++            vectors.extend(result)
++        return vectors
++
++    def index_story(self, user_id: int, story_id: int) -> int:
++        """返回写入的片段数。无权读取、无正文、已经索引或生成期间版本变化时返回 0。"""
++        with self._connect() as conn:
++            story = conn.execute(
++                f"""SELECT s.title, s.body, s.version FROM story AS s
++                    WHERE s.user_id = %s AND s.id = %s AND {readable_story_sql("s")}
++                      AND NOT EXISTS (
++                          SELECT 1 FROM story_memory_chunk AS c
++                          WHERE c.user_id = s.user_id AND c.story_id = s.id
++                            AND c.story_version = s.version
++                            AND c.embedding_model = %s
++                      )""",
++                (user_id, story_id, MODEL),
++            ).fetchone()
++        if not story:
++            return 0
++        chunks = split_story(story["body"])
++        if not chunks:
++            return 0
++
++        # 此时读取连接已经关闭。整篇向量准备好后才开启写事务。
++        vectors = self._vectors([f"{story['title']}\n{text}" for text in chunks])
++        version = story["version"]
++        with self._connect() as conn:
++            current = conn.execute(
++                f"""SELECT s.id FROM story AS s
++                    WHERE s.user_id = %s AND s.id = %s AND s.version = %s
++                      AND {readable_story_sql("s")} FOR UPDATE OF s""",
++                (user_id, story_id, version),
++            ).fetchone()
++            if not current:
++                return 0
++            # 等待行锁期间，另一个任务可能已经写入了同一版。
++            if conn.execute(
++                """SELECT 1 FROM story_memory_chunk
++                   WHERE user_id = %s AND story_id = %s AND story_version = %s
++                     AND embedding_model = %s LIMIT 1""",
++                (user_id, story_id, version, MODEL),
++            ).fetchone():
++                return 0
++            conn.execute(
++                "DELETE FROM story_memory_chunk WHERE user_id = %s AND story_id = %s",
++                (user_id, story_id),
++            )
++            with conn.cursor() as cur:
++                cur.executemany(
++                    """INSERT INTO story_memory_chunk
++                           (user_id, story_id, story_version, chunk_index, chunk_text,
++                            embedding_model, embedding)
++                       VALUES (%s, %s, %s, %s, %s, %s, %s::real[])""",
++                    [(user_id, story_id, version, i, text, MODEL, vectors[i])
++                     for i, text in enumerate(chunks)],
++                )
++        return len(chunks)
++
++    def search_memory(self, user_id: int, query: str) -> dict | None:
++        """只返回达到阈值的第一条。数据库或模型异常交给调用方处理。"""
++        query = query.strip()
++        if not query:
++            return None
++        vector = self._vectors([query])[0]
++        with self._connect() as conn:
++            conn.autocommit = True
++            rows = conn.execute(
++                "SELECT c.id, c.story_id, c.story_version, c.embedding "
++                + _ELIGIBLE + " ORDER BY c.story_id, c.chunk_index",
++                (user_id, MODEL),
++            ).fetchall()
++            best = _best_match(rows, vector, self._min_score)
++            if best is None:
++                return None
++            # 排序时可能发生改稿。用新快照复核权限和版本，只读命中行的原文。
++            hit = conn.execute(
++                "SELECT c.story_id, c.story_version, c.chunk_index AS ordinal, s.title, c.chunk_text AS excerpt "
++                + _ELIGIBLE + " AND c.id = %s AND c.story_id = %s AND c.story_version = %s",
++                (user_id, MODEL, best["id"], best["story_id"], best["story_version"]),
++            ).fetchone()
++        return {**hit, "score": best["score"]} if hit else None
+diff --git a/src/tests/test_story_memory.py b/src/tests/test_story_memory.py
+new file mode 100644
+index 0000000..269553f
+--- /dev/null
++++ b/src/tests/test_story_memory.py
+@@ -0,0 +1,274 @@
++"""隔离 PostgreSQL 中验证故事索引和检索，默认使用本地向量，真实百炼测试需显式开启。"""
++
++import json
++import os
++from unittest.mock import Mock
++
++import httpx
++from openai import OpenAI
++import psycopg
++import pytest
++
++from src.common.migrate import apply_migrations
++from src.service.story import StoryRepository, memory as module
++from src.service.story.memory import StoryMemoryService, bailian_embedder, split_story
++from src.tests.test_migrate import database_url  # noqa: F401
++
++
++QUERY = "结婚时谁借给我车？"
++LONG_BODY = "每天天刚亮，我就沿着河边的小路去厂里报到。" * 32
++
++
++def embed(texts):
++    return [([0.0, 1.0] if "飞机" in text else [1.0, 0.0]) + [0.0] * 510 for text in texts]
++
++
++@pytest.fixture
++def stories(database_url):
++    with psycopg.connect(database_url, autocommit=True) as db:
++        apply_migrations(db)
++        db.execute("SET lock_timeout = '2s'")
++        chapter = db.execute("INSERT INTO chapter(title) VALUES ('青年') RETURNING id").fetchone()[0]
++
++        def create(name, body):
++            user = db.execute(
++                "INSERT INTO users(username, password) VALUES (%s, 'test-hash') RETURNING id", (name,),
++            ).fetchone()[0]
++            story = db.execute(
++                "INSERT INTO story(user_id, chapter_id, title, body) "
++                "VALUES (%s, %s, '进厂学徒', %s) RETURNING id", (user, chapter, body),
++            ).fetchone()[0]
++            return user, story
++
++        a = create("owner-a", "我结婚那天，周师傅把自行车借给了我。")
++        b = create("owner-b", "我结婚那天，王师傅把自行车借给了我。")
++        yield db, StoryMemoryService(database_url, embed, min_score=0.8), a, b
++
++
++def chunks(db, user, story):
++    return db.execute(
++        "SELECT story_version, chunk_index, chunk_text FROM story_memory_chunk "
++        "WHERE user_id = %s AND story_id = %s ORDER BY chunk_index", (user, story),
++    ).fetchall()
++
++
++def edit(db, story, body):
++    db.execute("UPDATE story SET body = %s, version = version + 1 WHERE id = %s", (body, story))
++
++
++def test_only_current_readable_stories_of_the_owner_are_searchable(stories):
++    db, memory, (a, first), (b, second) = stories
++    assert memory.index_story(a, second) == 0
++    assert memory.index_story(b, second) == 1
++    assert memory.search_memory(a, QUERY) is None
++    assert memory.index_story(a, first) == 1
++    assert memory.search_memory(a, QUERY) == {
++        "story_id": first, "story_version": 1, "ordinal": 0, "title": "进厂学徒",
++        "excerpt": "我结婚那天，周师傅把自行车借给了我。", "score": pytest.approx(1.0),
++    }
++    assert "王师傅" in memory.search_memory(b, QUERY)["excerpt"]
++    assert memory.search_memory(a, "第一次坐飞机") is None
++
++    db.execute("UPDATE story SET chapter_id = NULL WHERE id = %s", (first,))
++    assert memory.search_memory(a, QUERY) is None
++    edit(db, first, "这篇旧稿仍然缺少章节。")
++    assert memory.index_story(a, first) == 0
++
++
++def test_reindex_after_shortening_removes_old_tail_and_is_idempotent(stories):
++    db, memory, (user, story), _ = stories
++    edit(db, story, LONG_BODY)
++    count = memory.index_story(user, story)
++    assert count > 1
++    assert len(chunks(db, user, story)) == count
++    short = "我结婚那天，哥哥把车借给了我。"
++    edit(db, story, short)
++    assert memory.search_memory(user, QUERY) is None
++    assert memory.index_story(user, story) == 1
++    assert memory.index_story(user, story) == 0
++    assert chunks(db, user, story) == [(3, 0, short)]
++    assert memory.search_memory(user, QUERY)["excerpt"] == short
++
++
++def test_late_embedding_cannot_replace_a_newer_index(stories, database_url):
++    db, memory, (user, story), _ = stories
++    corrected = "我结婚那天，哥哥把车借给了我。"
++
++    def delayed_embed(texts):
++        # 在旧版模型请求返回前，通过另一连接先提交新版索引。
++        edit(db, story, corrected)
++        assert memory.index_story(user, story) == 1
++        return embed(texts)
++
++    delayed = StoryMemoryService(database_url, delayed_embed, min_score=0.8)
++    assert delayed.index_story(user, story) == 0
++    assert chunks(db, user, story) == [(2, 0, corrected)]
++    assert memory.search_memory(user, QUERY)["story_version"] == 2
++
++
++def test_partial_write_rolls_back_and_retry_replaces_the_whole_story(stories):
++    db, memory, (user, story), _ = stories
++    assert memory.index_story(user, story) == 1
++    before = chunks(db, user, story)
++    edit(db, story, LONG_BODY)
++    db.execute("ALTER TABLE story_memory_chunk ADD CONSTRAINT reject_second CHECK (chunk_index <> 1)")
++    with pytest.raises(psycopg.errors.CheckViolation):
++        memory.index_story(user, story)
++    assert chunks(db, user, story) == before
++    assert memory.search_memory(user, QUERY) is None
++    db.execute("ALTER TABLE story_memory_chunk DROP CONSTRAINT reject_second")
++    count = memory.index_story(user, story)
++    assert count > 1
++    assert [row[:2] for row in chunks(db, user, story)] == [(2, i) for i in range(count)]
++
++
++def test_split_is_bounded_and_keeps_every_sentence_and_tail():
++    assert split_story("  \n  ") == []
++    assert split_story(" 甲\r\n\n乙。 ") == ["甲\n乙。"]
++    first = "他" * 156 + "说：“不是他借的。”"
++    long_sentence = "车" * 151 + "，" + "路" * 50
++    assert split_story(first + long_sentence) == [first, long_sentence[:152], long_sentence[152:]]
++    assert split_story("车" * 401) == ["车" * 200, "车" * 200, "车"]
++
++
++def test_bailian_uses_dimensions_and_reorders_by_index():
++    def respond(request):
++        payload = json.loads(request.content)
++        assert payload["model"] == "text-embedding-v4"
++        assert payload["input"] == ["第一段", "第二段"]
++        assert payload["dimensions"] == 512 and payload["encoding_format"] == "float"
++        return httpx.Response(200, json={
++            "object": "list", "model": payload["model"],
++            "data": [{"object": "embedding", "index": i, "embedding": [float(i + 1)] * 512}
++                     for i in [1, 0]],
++            "usage": {"prompt_tokens": 6, "total_tokens": 6},
++        })
++
++    with OpenAI(api_key="offline", base_url="https://local.invalid/v1", max_retries=0,
++                http_client=httpx.Client(transport=httpx.MockTransport(respond))) as client:
++        assert bailian_embedder(client)(["第一段", "第二段"]) == [[1.0] * 512, [2.0] * 512]
++
++
++def test_invalid_vectors_and_missing_responses_are_rejected_before_writing(stories, database_url):
++    db, _, (user, story), _ = stories
++    for output in ([], [[1.0] * 511], [[0.0] * 512], [[float("nan")] * 512], [[float("inf")] * 512]):
++        memory = StoryMemoryService(database_url, Mock(return_value=output), min_score=0.8)
++        with pytest.raises(ValueError):
++            memory.index_story(user, story)
++        assert chunks(db, user, story) == []
++
++
++def test_failed_second_batch_writes_nothing_and_retry_is_idempotent(stories, database_url):
++    db, _, (user, story), _ = stories
++    edit(db, story, "河" * 2001)
++    model = Mock(side_effect=[embed(["河"] * 10), TimeoutError()])
++    memory = StoryMemoryService(database_url, model, min_score=0.8)
++    with pytest.raises(TimeoutError):
++        memory.index_story(user, story)
++    assert [len(call.args[0]) for call in model.call_args_list] == [10, 1]
++    assert model.call_args.args[0] == ["进厂学徒\n河"]
++    assert chunks(db, user, story) == []
++    model.side_effect = embed
++    assert memory.index_story(user, story) == 11
++    assert memory.index_story(user, story) == 0
++    assert memory.search_memory(user, "   ") is None
++    assert model.call_count == 4
++
++
++def test_best_chunk_selected_by_cosine_and_old_model_ignored(stories, database_url):
++    db, _, (user, story), _ = stories
++    edit(db, story, "路" * 190 + "。\n我结婚时，周师傅把自行车借给我。")
++
++    def vectors(texts):
++        # 第一段点积更高，第二段方向与查询更接近。
++        return [([9.0, 9.0] if "路" in t else [1.0, 0.0]) + [0.0] * 510 for t in texts]
++
++    memory = StoryMemoryService(database_url, vectors, min_score=0.5)
++    assert memory.index_story(user, story) == 2
++    assert memory.search_memory(user, QUERY)["ordinal"] == 1
++    db.execute(
++        "UPDATE story_memory_chunk SET embedding_model = %s WHERE user_id = %s AND story_id = %s",
++        ("old", user, story),
++    )
++    assert memory.search_memory(user, QUERY) is None
++    assert memory.index_story(user, story) == 2
++
++
++def test_edit_during_ranking_drops_stale_hit(stories, monkeypatch):
++    db, memory, (user, story), _ = stories
++    assert memory.index_story(user, story) == 1
++    rank = module._best_match
++
++    def edit_while_ranking(*args):
++        best = rank(*args)
++        edit(db, story, "其实是哥哥借的。")
++        return best
++
++    monkeypatch.setattr(module, "_best_match", edit_while_ranking)
++    assert memory.search_memory(user, QUERY) is None
++
++
++def test_global_story_is_readable_and_repository_edit_invalidates_it(stories, database_url):
++    db, memory, (user, _), _ = stories
++    context = [{"type": "ai", "data": {"id": 1, "content": "开场", "additional_kwargs": {
++        "interview_context": {"interview_scope": "global"},
++    }}}]
++    session = db.execute(
++        "INSERT INTO interview_sessions(user_id, context) VALUES (%s, %s::jsonb) RETURNING id",
++        (user, json.dumps(context)),
++    ).fetchone()[0]
++    repository = StoryRepository(database_url)
++    story = repository.create(user, "婚礼", "周师傅借了车。", chapter_id=None, source_session_id=str(session))
++    assert memory.index_story(user, story) == 1
++    assert memory.search_memory(user, QUERY)["story_id"] == story
++    repository.update_completed(user, story, "婚礼", "哥哥借了车。", [], expected_version=1)
++    assert memory.search_memory(user, QUERY) is None
++    assert memory.index_story(user, story) == 1
++    assert memory.search_memory(user, QUERY)["excerpt"] == "哥哥借了车。"
++
++
++def test_same_version_written_while_embedding_is_not_replaced(stories, database_url):
++    db, memory, (user, story), _ = stories
++
++    def delayed_embed(texts):
++        assert memory.index_story(user, story) == 1
++        return embed(texts)
++
++    delayed = StoryMemoryService(database_url, delayed_embed, min_score=0.8)
++    assert delayed.index_story(user, story) == 0
++    assert len(chunks(db, user, story)) == 1
++
++
++@pytest.mark.skipif(os.getenv("MANJI_TEST_REAL_EMBEDDING") != "1", reason="未开启百炼真实向量测试")
++def test_real_embedding_roundtrip(stories, database_url):
++    """仅发送本测试创建的虚构文字。用独立的问法校准和验收。"""
++    db, _, (user, story), (other, other_story) = stories
++    commute = db.execute(
++        "INSERT INTO story(user_id, chapter_id, title, body) "
++        "SELECT user_id, chapter_id, '上下班', '每天骑自行车去厂里，经过一座石桥。' "
++        "FROM story WHERE id = %s RETURNING id", (story,),
++    ).fetchone()[0]
++    with OpenAI(api_key=os.environ["API_KEY"], base_url=os.environ["BASE_URL"],
++                max_retries=0, timeout=15) as client:
++        provider = bailian_embedder(client)
++        probe = StoryMemoryService(database_url, provider, min_score=-1)
++        for owner, sid in [(user, story), (user, commute), (other, other_story)]:
++            assert probe.index_story(owner, sid) == 1
++        positive = probe.search_memory(user, "结婚那天借自行车给我的是谁？")
++        negative = probe.search_memory(user, "第一次乘船出海时天气怎么样？")
++        assert positive["story_id"] == story and positive["score"] > negative["score"]
++        threshold = (positive["score"] + negative["score"]) / 2
++        memory = StoryMemoryService(database_url, provider, min_score=threshold)
++
++        question = "办喜事那天谁把车借给我了？"
++        hit = memory.search_memory(user, question)
++        assert hit and hit["story_id"] == story and "周师傅" in hit["excerpt"]
++        assert memory.search_memory(user, "我第一次坐飞机去了哪儿？") is None
++        edit(db, story, "我结婚那天，哥哥把自行车借给了我。")
++        old = memory.search_memory(user, question)
++        assert old is None or old["story_id"] != story
++        assert memory.index_story(user, story) == 1
++        new = memory.search_memory(user, question)
++        assert new and new["story_id"] == story and new["story_version"] == 2
++        assert "哥哥" in new["excerpt"] and "周师傅" not in new["excerpt"]
++        print(f"验收样例阈值 {threshold:.3f}，改稿前后相似度 {hit['score']:.3f} / {new['score']:.3f}")

@@ -176,7 +176,7 @@ def test_global_story_updates_biography_only_on_explicit_finish_and_survives_res
         stories = memory["life_event_context"]["stories"]
         assert [story["story_id"] for story in stories] == [story_id]
         assert stories[0]["summary"] == "讲述者回忆小时候在家门口和伙伴玩耍。"
-        assert stories[0]["chapter_id"] is None and stories[0]["chapter_title"] is None
+        assert set(stories[0]) == {"story_id", "title", "summary", "life_event_id"}
 
 
 def test_chapter_and_global_stories_share_full_text_merger(

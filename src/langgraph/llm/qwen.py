@@ -9,9 +9,11 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from openai import APIStatusError, APITimeoutError
+
+from ...service.memory.tool import MEMORY_TOOL, MemoryTool
 
 QWEN_MODEL = "qwen3.8-max"
 ChatMessage = BaseMessage | tuple[str, str]
@@ -76,9 +78,25 @@ def _timeout_seconds(override: float | None = None) -> float:
     return min(timeout, limit) if limit is not None else timeout
 
 
+def _interview_reply(model, messages, tool: MemoryTool):
+    response = model.bind_tools([{"type": "function", "function": MEMORY_TOOL}]).invoke(messages)
+    calls = {call["id"]: (call["name"], call["args"])
+             for call in response.tool_calls + response.invalid_tool_calls}
+    if not calls:
+        return response
+
+    results = [
+        ToolMessage(tool_call_id=cid, content=json.dumps(result, ensure_ascii=False))
+        for cid, result in tool.run(calls).items()
+    ]
+    # 只为这次回答追加工具结果，第二次请求不再提供工具。
+    return model.invoke([*messages, response, *results])
+
+
 def call_qwen(
     messages: Sequence[ChatMessage], *, json_output: bool = False, enable_thinking: bool = False,
     reasoning_effort: str | None = None, timeout_seconds: float | None = None,
+    memory_tool: MemoryTool | None = None,
 ) -> str:
     """返回模型正文；入口负责加载 .env，本方法不修改进程环境。
 
@@ -100,7 +118,8 @@ def call_qwen(
         model_kwargs={"response_format": {"type": "json_object"}} if json_output else {},
     )
     try:
-        response = model.invoke(list(messages))
+        history = list(messages)
+        response = _interview_reply(model, history, memory_tool) if memory_tool else model.invoke(history)
     except APITimeoutError as exc:
         raise TimeoutError("Qwen 模型请求超时") from exc
     except APIStatusError as exc:
