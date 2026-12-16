@@ -38,3 +38,9 @@ onBeforeUnmount(() => {
     <p v-else class="connected-notice" role="status">正在确认登录状态…</p>
   </main>
 </template>
+
+<style scoped>
+/* 只延迟显示，没有渐变，开启“减少动态效果”时也保留这段等待。 */
+.connected-notice[role="status"] { animation: delay-notice 300ms step-end !important; }
+@keyframes delay-notice { from { opacity: 0; } to { opacity: 1; } }
+</style>
